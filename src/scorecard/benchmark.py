@@ -18,11 +18,17 @@ def challenger_inputs(accounts: pd.DataFrame, demographics: bool = False) -> pd.
     return pd.concat([accounts[columns], build_features(accounts)], axis=1)
 
 
-def fit_challenger(x: pd.DataFrame, y, seed: int = 0) -> HistGradientBoostingClassifier:
+def new_challenger(**settings) -> HistGradientBoostingClassifier:
+    """An untrained challenger."""
+    fixed = {"max_iter": 200, "l2_regularization": 1.0, "early_stopping": False, "random_state": 0}
+    return HistGradientBoostingClassifier(**(fixed | settings))
+
+
+def tune_challenger(
+    x: pd.DataFrame, y, seed: int = 0
+) -> tuple[HistGradientBoostingClassifier, dict]:
     """Tune by 5-fold cross-validation on the training sample, then refit on all of it."""
-    base = HistGradientBoostingClassifier(
-        max_iter=200, l2_regularization=1.0, early_stopping=False, random_state=seed
-    )
     folds = StratifiedKFold(5, shuffle=True, random_state=seed)
-    search = GridSearchCV(base, GRID, scoring="roc_auc", cv=folds, n_jobs=-1)
-    return search.fit(x, y).best_estimator_
+    search = GridSearchCV(new_challenger(), GRID, scoring="roc_auc", cv=folds, n_jobs=-1)
+    search.fit(x, y)
+    return search.best_estimator_, search.best_params_

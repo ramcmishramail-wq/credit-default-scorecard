@@ -1,4 +1,4 @@
-"""Command line: ``scorecard report``, ``scorecard score`` and ``scorecard monitor``."""
+"""Build, use and check the credit default scorecard."""
 
 from __future__ import annotations
 
@@ -9,10 +9,11 @@ from pathlib import Path
 import numpy as np
 
 from .data import DEFAULT_PATH, clean, load_raw, read_accounts, split
-from .features import build_features
+from .features import build_features, format_value
 from .metrics import psi
 from .model import Scorecard
 from .policy import Economics
+from .whatif import SCENARIOS, score_path
 
 MODEL = Path("models/scorecard.json")
 MIN_MONITOR = 500  # below this, PSI is mostly noise
@@ -45,11 +46,34 @@ def _score(args) -> None:
     out["pd"] = card.scaling.pd_from_score(score).round(4)
     out["decision"] = np.where(score >= cutoff, "keep", "review")
     out["reasons"] = [
-        "; ".join(f"{r['description']} = {r['value']:,.4g} ({r['points_vs_average']:+.0f})"
-                  for r in reasons)
+        "; ".join(
+            f"{r['description']}: {format_value(r['feature'], r['value'])} "
+            f"({r['points_vs_average']:+.0f})"
+            for r in reasons
+        )
         for reasons in card.reasons(features, args.reasons)
     ]
     out.to_csv(args.out or sys.stdout, index=False)
+
+
+def _whatif(args) -> None:
+    card = Scorecard.load(args.model)
+    accounts = read_accounts(args.accounts)
+    names = accounts["id"] if "id" in accounts else accounts.index
+    print("Score now and after each month")
+    for scenario in args.scenario or SCENARIOS:
+        path = score_path(card, accounts, scenario, args.months, args.spending)
+        print(f"\n{scenario}")
+        print(path.set_axis(names).rename_axis(None).to_string())
+
+
+def _recalibrate(args) -> None:
+    card = Scorecard.load(args.model)
+    features = build_features(read_accounts(args.accounts))
+    new = card.recalibrate(features, args.default_rate)
+    new.save(args.out)
+    print(f"Shifted every score by {new.base_points - card.base_points:+d}. Average PD is now "
+          f"{new.predict_pd(features).mean():.2%}. Wrote {args.out}.")
 
 
 def _monitor(args) -> None:
@@ -88,6 +112,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--reasons", type=int, default=3)
     p.add_argument("--out", type=Path, help="default: print to the terminal")
     p.set_defaults(run=_score)
+
+    p = commands.add_parser("whatif", help="roll accounts forward and show how scores respond")
+    p.add_argument("accounts", type=Path)
+    p.add_argument("--model", type=Path, default=MODEL)
+    p.add_argument("--scenario", choices=SCENARIOS, action="append", help="default: all")
+    p.add_argument("--months", type=int, default=6)
+    p.add_argument("--spending", type=float, default=0.0, help="new purchases each month")
+    p.set_defaults(run=_whatif)
+
+    p = commands.add_parser("recalibrate", help="shift scores to a different default rate")
+    p.add_argument("accounts", type=Path)
+    p.add_argument("--default-rate", type=float, required=True)
+    p.add_argument("--model", type=Path, default=MODEL)
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(run=_recalibrate)
 
     p = commands.add_parser("monitor", help="check whether new accounts still look like training")
     p.add_argument("accounts", type=Path)

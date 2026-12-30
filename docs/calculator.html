@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Credit scorecard calculator</title>
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#ffffff, #191919);
+  --ink: light-dark(#191919, #efefef); --muted: light-dark(#666666, #9c9c9c);
+  --line: light-dark(#e6e6e6, #383838); --up: light-dark(#257de0, #338ced);
+  --down: light-dark(#f47230, #e76624); }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 60rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
+h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+h2 { font-size: 1.05rem; margin: 0 0 .75rem; }
+p { margin: 0 0 1rem; } .muted { color: var(--muted); }
+.columns { display: grid; gap: 2.5rem; margin-top: 2rem; }
+@media (min-width: 48rem) { .columns { grid-template-columns: 1fr 1fr; } }
+label { display: block; margin-bottom: .9rem; }
+label span { display: block; font-size: .9rem; margin-bottom: .2rem; }
+select, input { width: 100%; padding: .5rem; font: inherit; color: inherit; background: var(--bg);
+  border: 1px solid var(--muted); border-radius: 6px; }
+.score { font-size: 3.5rem; font-weight: 650; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.row { display: grid; grid-template-columns: 1fr 2.6rem; gap: 0 .5rem; align-items: center;
+  margin-bottom: .7rem; font-size: .9rem; }
+.row b { grid-row: 1 / 3; grid-column: 2; text-align: right; font-weight: 600;
+  font-variant-numeric: tabular-nums; }
+.track { position: relative; height: 10px; margin-top: 7px; }
+#conflict { font-weight: 600; } #conflict:empty { display: none; }
+.track::before { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px;
+  background: var(--muted); }
+.bar { position: absolute; top: 0; height: 10px; }
+.bar.up { left: 50%; background: var(--up); border-radius: 0 4px 4px 0; }
+.bar.down { right: 50%; background: var(--down); border-radius: 4px 0 0 4px; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 1.5rem 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>Credit scorecard calculator</h1>
+<p class="muted">Describe a credit card client's last six months and see the score, the chance of
+default next month, and where the points come from. A learning project: not for real decisions.</p>
+<div class="columns">
+<section aria-labelledby="h-in"><h2 id="h-in">The client</h2><div id="inputs"></div>
+<hr><h2>What a mistake costs</h2><div class="pair">
+<label><span>Lost on a default, %</span><input id="lgd" type="number" min="1" max="100" value="75"></label>
+<label><span>Earned on a good client, %</span><input id="margin" type="number" min="1" max="100" value="15"></label>
+</div></section>
+<section aria-labelledby="h-out"><h2 id="h-out">The score</h2>
+<div aria-live="polite"><div class="score" id="score"></div><p id="verdict"></p><p id="conflict"></p></div>
+<h2>Points against the average client</h2><div id="bars"></div>
+</section></div>
+</main>
+<script>
+// <core> Pure functions; tests run them in Node against the Python scorecard.
+const CARD = {"base_points": 281, "base_score": 600, "base_odds": 20, "pdo": 40, "features": [{"name": "months_late_now", "description": "Months behind in the latest month", "labels": ["0", "1", "2 or more"], "edges": [0.0, 1.0], "points": [93, 84, 0], "average": 82.203, "usual": 0}, {"name": "times_late_6m", "description": "Number of months paid late, last 6 months", "labels": ["0", "1", "2", "3", "4 to 5", "6"], "edges": [0.0, 1.0, 2.0, 3.0, 5.0], "points": [78, 47, 38, 28, 20, 0], "average": 63.216, "usual": 0}, {"name": "missed_payments", "description": "Months with a bill due but nothing paid", "labels": ["0", "1", "2 or more"], "edges": [0.0, 1.0], "points": [17, 6, 0], "average": 13.764, "usual": 0}, {"name": "paid_smallest", "description": "Smallest monthly payment (NT$)", "labels": ["0", "over 0, up to 745", "over 745, up to 1,541", "over 1,541, up to 4,810", "over 4,810"], "edges": [0.0, 745.0, 1541.0, 4810.0], "points": [0, 7, 11, 18, 25], "average": 7.395, "usual": 0}, {"name": "paid_avg", "description": "Average monthly payment (NT$)", "labels": ["0", "over 0, up to 2,050", "over 2,050, up to 2,404", "over 2,404, up to 6,844", "over 6,844, up to 12,231", "over 12,231"], "edges": [0.0, 2050.0, 2403.6666666666665, 6844.5, 12230.833333333334], "points": [0, 39, 53, 59, 61, 76], "average": 49.772, "usual": 1}, {"name": "utilisation_avg", "description": "Average share of the limit in use", "labels": ["up to 41%", "over 41%, up to 49%", "over 49%, up to 62%", "over 62%, up to 79%", "over 79%"], "edges": [0.41413827160493827, 0.4939395833333333, 0.618315, 0.7926589743589744], "points": [24, 19, 9, 2, 0], "average": 15.675, "usual": 0}]};
+function scoreOf(bins) {
+  return CARD.features.reduce((sum, f, i) => sum + f.points[bins[i]], CARD.base_points);
+}
+function pdOf(score) {
+  return 1 / (1 + CARD.base_odds * 2 ** ((score - CARD.base_score) / CARD.pdo));
+}
+function cutoffOf(lgd, margin) {
+  const p = margin / (margin + lgd);
+  return Math.ceil(CARD.base_score + CARD.pdo * Math.log2((1 - p) / p / CARD.base_odds) - 1e-9);
+}
+// Some answers rule each other out. Says which, or returns null when all can be true.
+function conflictOf(bins) {
+  const at = (name) => {
+    const i = CARD.features.findIndex((f) => f.name === name);
+    if (i < 0) return null;
+    const { edges } = CARD.features[i], b = bins[i];
+    return { over: b === 0 ? -Infinity : edges[b - 1], upTo: b < edges.length ? edges[b] : Infinity };
+  };
+  const late = at("months_late_now"), times = at("times_late_6m");
+  const missed = at("missed_payments"), least = at("paid_smallest"), mean = at("paid_avg");
+  if (late && times && late.over >= 0 && times.upTo <= 0)
+    return "A client who is behind now has paid late in at least 1 month.";
+  if (missed && least && missed.over >= 0 && least.over >= 0)
+    return "A client who missed a payment has a smallest payment of 0.";
+  if (least && mean && least.over >= mean.upTo)
+    return "The smallest payment cannot be above the average payment.";
+  return null;
+}
+// </core>
+const $ = (id) => document.getElementById(id);
+const make = (tag, props) => Object.assign(document.createElement(tag), props);
+const selects = CARD.features.map((f) => {
+  const label = make("label", {});
+  const select = make("select", { id: f.name });
+  f.labels.forEach((text, i) => select.append(make("option", { value: i, textContent: text })));
+  select.value = f.usual;
+  select.addEventListener("change", show);
+  label.append(make("span", { textContent: f.description }), select);
+  $("inputs").append(label);
+  return select;
+});
+for (const id of ["lgd", "margin"]) $(id).addEventListener("input", show);
+
+function show() {
+  const bins = selects.map((s) => Number(s.value));
+  const conflict = conflictOf(bins);
+  $("conflict").textContent = conflict ? `These answers do not fit together. ${conflict}` : "";
+  const score = scoreOf(bins);
+  const lgd = $("lgd").valueAsNumber / 100, margin = $("margin").valueAsNumber / 100;
+  $("score").textContent = score;
+  let text = `${(pdOf(score) * 100).toFixed(1)}% chance of default next month. `;
+  if (lgd > 0 && lgd <= 1 && margin > 0) {
+    const cutoff = cutoffOf(lgd, margin);
+    text += score >= cutoff ? `Keep: at or above the cutoff of ${cutoff}.`
+      : `Review: below the cutoff of ${cutoff}.`;
+  } else text += "Enter costs above 0% (loss up to 100%) to get a cutoff.";
+  $("verdict").textContent = text;
+  const gaps = CARD.features.map((f, i) => f.points[bins[i]] - f.average);
+  const widest = Math.max(...CARD.features.flatMap((f) => f.points.map((p) => Math.abs(p - f.average))));
+  $("bars").replaceChildren(...CARD.features.map((f, i) => {
+    const row = make("div", { className: "row" });
+    const track = make("div", { className: "track" });
+    const bar = make("div", { className: `bar ${gaps[i] >= 0 ? "up" : "down"}` });
+    bar.style.width = `${(Math.abs(gaps[i]) / widest) * 50}%`;
+    track.append(bar);
+    const n = Math.round(gaps[i]);
+    row.append(make("span", { textContent: f.description }),
+      make("b", { textContent: n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0" }), track);
+    return row;
+  }));
+}
+show();
+</script>
+</body>
+</html>

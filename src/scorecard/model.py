@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize
 from sklearn.linear_model import LogisticRegression
 
-from .binning import FeatureBinning, fit_binning
-from .features import DESCRIPTIONS, RISK_DIRECTION
+from .binning import FeatureBinning, fit_binning, merge_equal
+from .features import DESCRIPTIONS, RISK_DIRECTION, format_range
 
-FORMAT = 1
+FORMAT = 2
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,6 @@ class Scorecard:
     points: dict[str, tuple[int, ...]]
     binnings: dict[str, FeatureBinning]
     average_points: dict[str, float]  # mean over the training sample
-    coefficients: dict[str, float]
     scaling: Scaling
     dropped: dict[str, str]
 
@@ -91,13 +91,32 @@ class Scorecard:
             ])
         return result
 
+    def recalibrate(self, features: pd.DataFrame, default_rate: float) -> Scorecard:
+        """Same ranking, new level: shift every score so the mean PD matches ``default_rate``.
+
+        Use it when the book being scored defaults more or less often than the clients the
+        scorecard was built on. The shift is a whole number of points, so the match is close
+        rather than exact.
+        """
+        if not 0 < default_rate < 1:
+            raise ValueError("default_rate must lie strictly between 0 and 1")
+        score = self.score(features)
+        low, high = -100 * self.scaling.pdo, 100 * self.scaling.pdo
+        for _ in range(60):
+            middle = (low + high) / 2
+            if self.scaling.pd_from_score(score + middle).mean() > default_rate:
+                low = middle
+            else:
+                high = middle
+        return replace(self, base_points=self.base_points + int(np.rint(low)))
+
     def table(self) -> pd.DataFrame:
         """The scorecard as people read it: one row per bin."""
         return pd.DataFrame([
             {
                 "feature": f,
                 "description": DESCRIPTIONS.get(f, f),
-                "range": b.label(i),
+                "range": format_range(f, b.edges, i),
                 "clients": b.count[i],
                 "default_rate": b.bad_rate[i],
                 "points": self.points[f][i],
@@ -129,20 +148,70 @@ class Scorecard:
         return cls(**body)
 
 
+def _fit_steps(
+    binnings: dict[str, FeatureBinning], features: pd.DataFrame, y: np.ndarray
+) -> tuple[float, dict[str, np.ndarray]]:
+    """Give every bin its own weight, while a riskier bin can never look safer.
+
+    A classic scorecard gives each feature one weight, which stretches all its bins alike and
+    leaves some of them systematically too harsh or too kind. Here the model is
+
+        log odds of default = a + sum over features of (steps up to the client's bin)
+
+    where bins are ordered from safest to riskiest and every step is at least 0. This is a
+    convex problem with one best answer. Returns ``a`` and each bin's log odds.
+    """
+    ranks, sizes = [], []
+    for f, b in binnings.items():
+        n = len(b.edges)
+        i = b.assign(features[f])
+        ranks.append(i if b.direction >= 0 else n - i)
+        sizes.append(n)
+    # Clients in the same bins throughout are interchangeable, so fit on distinct patterns.
+    pattern, which = np.unique(np.column_stack(ranks), axis=0, return_inverse=True)
+    size = np.bincount(which.ravel())
+    bad = np.bincount(which.ravel(), weights=y)
+    x = np.column_stack(
+        [np.ones(len(pattern))]
+        + [(pattern[:, [j]] >= np.arange(1, n + 1)) for j, n in enumerate(sizes)]
+    ).astype(float)
+
+    def loss(beta):
+        z = x @ beta
+        value = (size * np.logaddexp(0, z) - bad * z).sum() / len(y)
+        return value, x.T @ (size / (1 + np.exp(-z)) - bad) / len(y)
+
+    start = np.zeros(x.shape[1])
+    start[0] = np.log(y.mean() / (1 - y.mean()))
+    fit = minimize(
+        loss, start, jac=True, method="L-BFGS-B",
+        bounds=[(None, None)] + [(0, None)] * sum(sizes),
+        options={"maxiter": 5000, "maxfun": 20_000, "ftol": 1e-14, "gtol": 1e-8},
+    )
+    weights, position = {}, 1
+    for (f, b), n in zip(binnings.items(), sizes, strict=True):
+        by_risk = np.r_[0, np.cumsum(fit.x[position : position + n])]
+        weights[f] = by_risk if b.direction >= 0 else by_risk[::-1]
+        position += n
+    return float(fit.x[0]), weights
+
+
 def fit_scorecard(
     features: pd.DataFrame,
     y,
     scaling: Scaling | None = None,
     min_iv: float = 0.02,
-    max_correlation: float = 0.75,
+    max_correlation: float = 0.8,
     min_weight: float = 0.1,
     max_bins: int = 6,
+    own_bin_weights: bool = True,
 ) -> Scorecard:
     """Bin, select, fit and scale. Uses only the sample it is given.
 
     A feature is dropped when it carries little information, moves against its expected
     direction, repeats a stronger one, or adds almost nothing (or the wrong sign) once the
-    other features are known.
+    other features are known. ``own_bin_weights=False`` gives the classic scorecard, with one
+    weight per feature.
     """
     scaling = scaling or Scaling()
     y = np.asarray(y, dtype=int)
@@ -174,14 +243,19 @@ def fit_scorecard(
         dropped[worst] = f"weight {weights.min():.3f} is below {min_weight} next to the others"
         kept.remove(worst)
 
-    raw = {f: scaling.factor * w * np.asarray(binnings[f].woe)
-           for f, w in zip(kept, weights, strict=True)}
+    if own_bin_weights:
+        intercept, log_odds = _fit_steps({f: binnings[f] for f in kept}, features, y)
+    else:
+        intercept = model.intercept_[0]
+        log_odds = {f: -w * np.asarray(binnings[f].woe) for f, w in zip(kept, weights, strict=True)}
+
     # Shift each feature so that its worst bin is worth 0 points.
-    base = scaling.base_score - scaling.factor * (model.intercept_[0] + np.log(scaling.base_odds))
+    base = scaling.base_score - scaling.factor * (intercept + np.log(scaling.base_odds))
     points = {}
-    for f, p in raw.items():
-        base += p.min()
-        points[f] = tuple(int(v) for v in np.rint(p - p.min()))
+    for f, risk in log_odds.items():
+        base -= scaling.factor * risk.max()
+        rounded = np.rint(scaling.factor * (risk.max() - risk))
+        binnings[f], points[f] = merge_equal(binnings[f], rounded)
     return Scorecard(
         base_points=int(np.rint(base)),
         points=points,
@@ -189,7 +263,6 @@ def fit_scorecard(
         average_points={
             f: float(np.average(points[f], weights=binnings[f].count)) for f in kept
         },
-        coefficients={f: float(w) for f, w in zip(kept, weights, strict=True)},
         scaling=scaling,
         dropped=dropped,
     )

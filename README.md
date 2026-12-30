@@ -8,12 +8,13 @@ by hand.
 
 | On 5,993 clients held back for testing | Scorecard | Gradient boosting |
 | --- | --- | --- |
-| AUC (0.5 = guessing, 1 = perfect) | 0.759 | 0.776 |
-| Average gap between predicted and actual default rate | 1.4 points | 1.6 points |
+| AUC (0.5 = guessing, 1 = perfect) | 0.762 | 0.776 |
+| Average gap between predicted and actual default rate | 2.3 points | 1.6 points |
 | Can be explained line by line | yes | no |
 
-A tuned gradient boosting model ranks clients slightly better. The scorecard gives up 0.017 of AUC
-(95% interval 0.011 to 0.023) to stay fully readable.
+A tuned gradient boosting model ranks clients slightly better. The scorecard gives up 0.013 of AUC
+(95% interval 0.008 to 0.019) to stay fully readable, and the [results](docs/results.md) trace where
+that difference comes from.
 
 ![Predicted against actual default rate](docs/figures/calibration.png)
 
@@ -26,38 +27,50 @@ pip install -e ".[dev]"
 scorecard score examples/accounts.csv
 ```
 
-One line of the output:
+One line of the output, laid out for reading:
 
 ```text
-id 1, score 382, pd 0.6861, review
-  Months behind in the latest month = 2 (-90)
-  Worst delay in the last 6 months = 2 (-18)
-  Average monthly payment = 114.8 (-14)
+id 1, score 388, pd 0.6633, review
+  Months behind in the latest month: 2 (-82)
+  Number of months paid late, last 6 months: 2 (-25)
+  Average monthly payment (NT$): 115 (-11)
 ```
 
 The numbers in brackets are points lost against the average client.
 
+To try it without installing anything, download [docs/calculator.html](docs/calculator.html) and open
+it in a browser. It is one file, works offline and scores exactly like the Python code.
+
 | Command | What it does |
 | --- | --- |
 | `scorecard score FILE` | Scores a CSV of accounts, with a decision and reasons |
-| `scorecard report` | Refits everything and rewrites `docs/results.md`, in about 30 seconds |
+| `scorecard whatif FILE` | Shows how scores respond if clients pay in full, pay a little or miss |
+| `scorecard recalibrate FILE --default-rate R --out NEW` | Adapts the scores to a book with another default rate |
 | `scorecard monitor FILE` | Checks whether 500 or more new accounts still look like the training clients |
+| `scorecard report` | Refits everything and rewrites the results, in about a minute |
 
 ## What is inside
 
-- **Binning from scratch** (`binning.py`): weight of evidence bins that only move one way, so a
-  worse payment record can never earn a better score.
-- **Points** (`model.py`): logistic regression turned into whole numbers. The model is a small
-  [JSON file](models/scorecard.json), not a pickle, so loading one cannot run code.
-- **Reasons** (`model.py`): exact, because the score is a plain sum.
-- **Metrics** (`metrics.py`): AUC, KS, calibration, bootstrap intervals and stability, checked in
-  the tests against scikit-learn and SciPy where they offer the same measure.
-- **Cutoff** (`policy.py`): follows from what a default costs and a good client earns.
-- **Fairness audit** (`fairness.py`): the model never sees sex, age, education or marital status.
-  The audit uses them to compare outcomes between groups.
+| Question | Answered in |
+| --- | --- |
+| How risky is this client, and why? | `binning.py` and `model.py`: ranges that only move one way, turned into whole-number points. Reasons are exact, because the score is a plain sum. |
+| Would other clients have given another scorecard? | `robustness.py`: rebuilds everything on 100 bootstrap samples. |
+| What does a simple model cost? | `ladder.py`: climbs from a classic scorecard to gradient boosting one step at a time. |
+| Who should be kept? | `policy.py`: a cutoff that follows from what a default costs and a good client earns. |
+| What happens in a bad year? | `portfolio.py`: Basel's one-factor model, checked against a client-by-client simulation. |
+| What would raise this score? | `whatif.py`: rolls a client's history forward month by month. |
+| Are groups treated differently? | `fairness.py`: compares sex, age, education and marital status, none of which the model sees. |
 
-Read the [full results](docs/results.md), including the complete scorecard, and the
-[model card](docs/model_card.md) for how it was built and where it should not be trusted.
+Two findings worth reading about:
+
+- **The first version was fragile.** Rebuilt on other samples, it kept each of its two strongest
+  features only about half of the time. One setting fixed that and raised cross-validated accuracy.
+- **The textbook recipe was too harsh on clients one month late.** It overstated their default rate
+  by about 7 points. Giving each range its own weight removed the error.
+
+The model is a small [JSON file](models/scorecard.json), not a pickle, so loading one cannot run
+code. Read the [method](docs/method.md) for the maths, the [full results](docs/results.md) for every
+number, and the [model card](docs/model_card.md) for where it should not be trusted.
 
 ## Limits
 
@@ -72,7 +85,9 @@ ruff check .
 pytest
 ```
 
-The tests also refit the scorecard and compare it with the committed model and results.
+The tests check the metrics against scikit-learn and SciPy, the stress formula against simulation,
+and the web page against the Python code. They also refit the scorecard and compare it with the
+committed model and results.
 
 ## Licence
 

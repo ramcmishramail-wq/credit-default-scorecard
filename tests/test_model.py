@@ -6,8 +6,8 @@ import pytest
 
 from scorecard.data import TARGET
 from scorecard.features import RISK_DIRECTION, build_features
-from scorecard.metrics import auc, calibration_error
-from scorecard.model import Scaling, Scorecard
+from scorecard.metrics import auc, brier, calibration_error
+from scorecard.model import Scaling, Scorecard, fit_scorecard
 
 
 @pytest.fixture(scope="module")
@@ -40,12 +40,27 @@ def test_accuracy_and_calibration(card, parts, valid):
     assert calibration_error(parts.valid[TARGET], p) < 0.02
 
 
-def test_rounding_points_costs_almost_nothing(card, valid):
-    exact = card.scaling.factor * sum(
-        w * card.binnings[f].transform(valid[f]) for f, w in card.coefficients.items()
-    )
-    offset = card.score(valid) - exact
-    assert np.ptp(offset) <= len(card.features) + 1e-9
+def test_every_range_is_calibrated(card, parts):
+    """Weights per bin should leave no range of any feature too harsh or too kind."""
+    x, y = build_features(parts.train), parts.train[TARGET].to_numpy()
+    p = card.predict_pd(x)
+    for f in card.features:
+        which = card.binnings[f].assign(x[f])
+        for i in range(len(card.points[f])):
+            assert p[which == i].mean() == pytest.approx(y[which == i].mean(), abs=0.015), (f, i)
+
+
+def test_own_bin_weights_beat_the_classic_scorecard(card, parts, valid):
+    x, y = build_features(parts.train), parts.train[TARGET]
+    classic = fit_scorecard(x, y, own_bin_weights=False)
+    assert classic.features == card.features
+    y = parts.valid[TARGET]
+    assert brier(y, card.predict_pd(valid)) < brier(y, classic.predict_pd(valid))
+
+
+def test_neighbouring_bins_never_share_points(card):
+    for f in card.features:
+        assert (np.diff(card.points[f]) != 0).all()
 
 
 def test_becoming_later_never_raises_the_score(card, parts):

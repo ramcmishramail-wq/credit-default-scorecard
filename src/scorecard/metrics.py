@@ -62,6 +62,18 @@ def calibration_error(y, p, bins: int = 10) -> float:
     return float(np.average((t["predicted"] - t["observed"]).abs(), weights=t["clients"]))
 
 
+def calibration_noise(p, draws: int = 200, bins: int = 10, seed: int = 0) -> float:
+    """Calibration error a perfect model would still show, from luck alone.
+
+    Outcomes are redrawn from the predictions themselves, so every gap left is chance.
+    """
+    p = np.asarray(p, dtype=float)
+    rng = np.random.default_rng(seed)
+    return float(np.mean([
+        calibration_error((rng.random(len(p)) < p).astype(int), p, bins) for _ in range(draws)
+    ]))
+
+
 def capture_rate(y, p, share: float = 0.1) -> float:
     """Share of all defaulters found in the riskiest ``share`` of clients."""
     y, p = _check(y, p)

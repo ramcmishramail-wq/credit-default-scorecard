@@ -13,7 +13,10 @@ import numpy as np
 import pandas as pd
 from matplotlib.ticker import PercentFormatter
 
+from .calculator import render_calculator
 from .evaluate import Study
+from .features import DESCRIPTIONS
+from .ladder import RUNGS, STEP_FROM
 
 BLUE, ORANGE = "#257de0", "#f47230"
 INK, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
@@ -114,6 +117,24 @@ def draw_figures(study: Study, folder: Path) -> None:
                ylabel="Profit per 100 of exposure")
         _save(fig, folder / "profit.png")
 
+        fig, ax = plt.subplots(figsize=(7.6, 4.2))
+        losses = study.simulated_losses
+        ax.hist(losses, bins=60, color=BLUE, edgecolor="white", linewidth=0.8)
+        ax.set_ylim(0, ax.get_ylim()[1] * 1.12)
+        lines = (("Average", losses.mean(), "right"),
+                 ("1 in 1,000", np.quantile(losses, 0.999), "right"))
+        for label, value, side in lines:
+            ax.axvline(value, **REFERENCE)
+            ax.annotate(f"{label}: {value:.1%}", (value, 1), (-6, -4), ha=side, va="top",
+                        xycoords=("data", "axes fraction"), textcoords="offset points",
+                        color=MUTED)
+        ax.set(title="Simulated loss on the kept clients", xlabel="Loss, share of what they owe")
+        ax.xaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+        ax.set_yticks([])
+        ax.spines["left"].set_visible(False)
+        ax.grid(False)
+        _save(fig, folder / "losses.png")
+
 
 def _markdown(frame: pd.DataFrame) -> str:
     rows = [list(frame.columns), ["---"] * frame.shape[1], *frame.astype(str).values.tolist()]
@@ -171,6 +192,40 @@ def render(study: Study) -> str:
         f"{v['clients']:,} {k} ({_pct(v['default_rate'])} default)" for k, v in r["sample"].items()
     )
     e = study.economics
+    rob, book = r["robustness"], r["portfolio"]
+    steps = study.ladder
+    ladder = pd.DataFrame({
+        "Model": steps["label"],
+        "AUC": steps["auc"].map("{:.4f}".format),
+        "Compared with": [
+            RUNGS[STEP_FROM[k]] if k in STEP_FROM else "" for k in steps["rung"]
+        ],
+        "Change": ["" if np.isnan(v) else f"{v:+.4f}" for v in steps["step"]],
+        "Better in": [
+            "" if pd.isna(v) else f"{v} of {n}"
+            for v, n in zip(steps["folds_better"], steps["folds"], strict=True)
+        ],
+    })
+    u = study.by_status
+    status = pd.DataFrame({
+        "Latest status": [f"{v} or more" if v == 3 else str(v) for v in u["status"]],
+        "Clients": u["clients"].map("{:,}".format),
+        "Predicted": u["predicted"].map(_pct), "Actual": u["actual"].map(_pct),
+    })
+    picked = pd.DataFrame([
+        {"Feature": DESCRIPTIONS[f], "Kept in": f"{share:.0%}",
+         "In the final scorecard": "yes" if f in study.scorecard.features else "no"}
+        for f, share in rob["selected"].items()
+    ])
+    a, k_ = study.stress_all, study.stress_kept
+    stress = pd.DataFrame({
+        "Period": k_["period"],
+        "Defaults, everyone": a["default_rate"].map(_pct),
+        "Profit, everyone": a["profit_rate"].map(_pct),
+        "Defaults, kept": k_["default_rate"].map(_pct),
+        "Loss, kept": k_["loss_rate"].map(_pct),
+        "Profit, kept": k_["profit_rate"].map(_pct),
+    })
     return f"""# Results
 
 Written by `scorecard report`; do not edit by hand. Clients: {sample}.
@@ -187,6 +242,9 @@ Every figure below is on the test clients unless it says otherwise.
 - Ranking by the latest payment delay alone gives an AUC of {r['latest_delay_only_auc']:.3f}.
 - Validation AUC of the scorecard was {s['valid']['auc']:.3f}.
 
+A perfectly calibrated model would still show an error of about
+{s['calibration_error_by_chance']:.3f} on this many clients, by chance.
+
 ![ROC curves](figures/roc.png)
 ![Calibration](figures/calibration.png)
 ![Score distribution](figures/scores.png)
@@ -201,6 +259,34 @@ A score of 600 means 20 good clients for each defaulter, and 40 more points doub
 Candidate features that were left out:
 
 {_markdown(dropped)}
+
+## Where the accuracy goes
+
+What each step towards a black box is worth, by {study.ladder['folds'].iloc[0]} rounds of
+cross-validation on the train and validation clients:
+
+{_markdown(ladder)}
+
+The last row is an idea that did not help: ranking clients who are late now with a scorecard of
+their own.
+
+## Calibration by latest status
+
+{_markdown(status)}
+
+The source defines -1 as "paid duly" and leaves -2 and 0 undefined.
+
+## Would other clients give another scorecard?
+
+The whole build, binning and selection included, was repeated on {rob['refits']} bootstrap samples
+of the train and validation clients. Each rebuild was tested on the clients its sample left out.
+
+- AUC: {rob['auc']['median']:.3f} in the middle, {rob['auc']['p5']:.3f} to {rob['auc']['p95']:.3f}
+  in 90% of rebuilds.
+- For a typical client, 90% of rebuilds put the probability of default within a band
+  {rob['median_pd_range'] * 100:.1f} points wide.
+
+{_markdown(picked)}
 
 ## Cutoff
 
@@ -217,6 +303,23 @@ defaulters. Profit per 100 of exposure is {p['profit_per_client'] * 100:.2f}, ag
 {_markdown(cut)}
 
 ![Profit by cutoff](figures/profit.png)
+
+## Bad years
+
+Defaults come in waves. Here one shared factor, the economy, moves every client's probability, with
+the 4% correlation the Basel framework sets for revolving retail credit. Each client counts by what
+they owe, so these rates differ from the table above.
+
+{_markdown(stress)}
+
+Losses are shares of what clients owe, over the one-month horizon of the data. Simulating
+{len(study.simulated_losses):,} periods client by client gives an average loss of
+{_pct(book['simulated_mean_kept'])} and a 1-in-1,000 loss of
+{_pct(book['simulated_1_in_1000_kept'])}, against {_pct(book['expected_loss_kept'])} and
+{_pct(book['loss_1_in_1000_kept'])} from the formula. The simulation also counts the luck of which
+large balances default, which the formula ignores.
+
+![Simulated losses](figures/losses.png)
 
 ## Fairness audit
 
@@ -235,6 +338,9 @@ Giving the four attributes to the gradient boosting model changes its AUC by
 def write_report(study: Study, folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     draw_figures(study, folder / "figures")
+    (folder / "calculator.html").write_text(
+        render_calculator(study.scorecard), encoding="utf-8"
+    )
     (folder / "results.md").write_text(render(study), encoding="utf-8")
     (folder / "results.json").write_text(
         json.dumps(study.results, indent=2) + "\n", encoding="utf-8"

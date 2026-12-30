@@ -1,44 +1,45 @@
 {
-  "format": 1,
-  "base_points": 320,
+  "format": 2,
+  "base_points": 281,
   "points": {
     "months_late_now": [
-      107,
-      61,
+      93,
+      84,
       0
     ],
-    "worst_late_6m": [
-      37,
-      23,
-      11,
+    "times_late_6m": [
+      78,
+      47,
+      38,
+      28,
+      20,
       0
     ],
     "missed_payments": [
-      23,
-      8,
+      17,
+      6,
       0
     ],
     "paid_smallest": [
       0,
-      10,
+      7,
       11,
-      14,
-      18
+      18,
+      25
     ],
     "paid_avg": [
       0,
-      15,
-      26,
-      36,
-      45,
-      62
+      39,
+      53,
+      59,
+      61,
+      76
     ],
     "utilisation_avg": [
-      28,
-      21,
-      14,
-      11,
-      4,
+      24,
+      19,
+      9,
+      2,
       0
     ]
   },
@@ -66,32 +67,40 @@
       ],
       "iv": 0.8996466699680649
     },
-    "worst_late_6m": {
-      "name": "worst_late_6m",
+    "times_late_6m": {
+      "name": "times_late_6m",
       "edges": [
         0.0,
         1.0,
-        2.0
+        2.0,
+        3.0,
+        5.0
       ],
       "woe": [
         0.7699306193472647,
-        -0.19088401553273485,
-        -1.0166588374337535,
-        -1.8061309054924275
+        -0.41699928574180056,
+        -0.8406705748019054,
+        -1.255429865100673,
+        -1.5621054724868497,
+        -2.213861020231444
       ],
       "count": [
         12007,
-        977,
-        4299,
-        696
+        2639,
+        1093,
+        685,
+        763,
+        792
       ],
       "bad_rate": [
         0.1162655117847922,
-        0.25588536335721596,
-        0.439869737148174,
-        0.6336206896551724
+        0.30125047366426677,
+        0.3970722781335773,
+        0.4992700729927007,
+        0.5753604193971167,
+        0.7222222222222222
       ],
-      "iv": 0.7911663391370852
+      "iv": 0.8908469397632448
     },
     "missed_payments": {
       "name": "missed_payments",
@@ -188,51 +197,39 @@
         0.41413827160493827,
         0.4939395833333333,
         0.618315,
-        0.7926589743589744,
-        0.8574666666666667
+        0.7926589743589744
       ],
       "woe": [
         0.26577668014683514,
         0.058481879167633616,
         -0.13585555453251064,
         -0.22340842316035417,
-        -0.43372603185567654,
-        -0.5565154038305927
+        -0.5219887579651975
       ],
       "count": [
         10338,
         899,
         1348,
         2247,
-        899,
-        2248
+        3147
       ],
       "bad_rate": [
         0.1788547107757787,
         0.21134593993325917,
         0.24554896142433236,
         0.2621272808188696,
-        0.3047830923248053,
-        0.33140569395017794
+        0.32380044486812837
       ],
-      "iv": 0.10083210293185668
+      "iv": 0.10021178339453943
     }
   },
   "average_points": {
-    "months_late_now": 90.32843873407865,
-    "worst_late_6m": 28.589966071527893,
-    "missed_payments": 18.601646365203848,
-    "paid_smallest": 6.596195561488403,
-    "paid_avg": 28.846543189276378,
-    "utilisation_avg": 19.774625952500138
-  },
-  "coefficients": {
-    "months_late_now": 0.6839930741824718,
-    "worst_late_6m": 0.2485117649993907,
-    "missed_payments": 0.22671389553066154,
-    "paid_smallest": 0.20773155049677083,
-    "paid_avg": 0.6115154236292452,
-    "utilisation_avg": 0.5833818288346467
+    "months_late_now": 82.20256966460872,
+    "times_late_6m": 63.21558484899049,
+    "missed_payments": 13.76355748373102,
+    "paid_smallest": 7.3950164080315925,
+    "paid_avg": 49.772345514211025,
+    "utilisation_avg": 15.67489849268591
   },
   "scaling": {
     "base_score": 600,
@@ -240,12 +237,12 @@
     "pdo": 40
   },
   "dropped": {
-    "times_late_6m": "correlation 0.76 with months_late_now",
-    "worst_late_prior": "correlation 0.92 with worst_late_6m",
+    "worst_late_6m": "correlation 0.94 with times_late_6m",
+    "worst_late_prior": "correlation 0.88 with times_late_6m",
     "utilisation_change": "default rate moves against the expected direction",
     "utilisation_now": "correlation 0.83 with utilisation_avg",
-    "payment_ratio_avg": "weight -0.136 is below 0.1 next to the others",
-    "payment_ratio_now": "weight -0.090 is below 0.1 next to the others",
-    "credit_limit": "weight 0.064 is below 0.1 next to the others"
+    "payment_ratio_avg": "weight -0.178 is below 0.1 next to the others",
+    "payment_ratio_now": "weight -0.088 is below 0.1 next to the others",
+    "credit_limit": "weight 0.083 is below 0.1 next to the others"
   }
 }

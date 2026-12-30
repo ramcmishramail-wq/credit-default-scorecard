@@ -9,7 +9,7 @@ description = "An explainable credit default scorecard: WOE binning, points, rea
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
-dependencies = ["numpy>=1.26", "pandas>=2.1", "scikit-learn>=1.4", "matplotlib>=3.8"]
+dependencies = ["numpy>=1.26", "pandas>=2.1", "scikit-learn>=1.4", "scipy>=1.11", "matplotlib>=3.8"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
@@ -19,6 +19,9 @@ scorecard = "scorecard.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+scorecard = ["calculator.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

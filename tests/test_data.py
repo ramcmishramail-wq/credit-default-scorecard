@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from scorecard.data import DEMOGRAPHIC_COLUMNS, TARGET, clean, load_raw, split, validate_accounts
-from scorecard.features import DESCRIPTIONS, RISK_DIRECTION, build_features
+from scorecard.features import DESCRIPTIONS, RISK_DIRECTION, build_features, format_range
 
 
 def account(**changes):
@@ -88,6 +88,17 @@ def test_features_ignore_demographics_target_and_other_rows(parts):
     changed = rows.assign(**{c: 1 for c in DEMOGRAPHIC_COLUMNS}, **{TARGET: 0})
     pd.testing.assert_frame_equal(build_features(rows), build_features(changed))
     pd.testing.assert_frame_equal(build_features(rows).tail(5), build_features(rows.tail(5)))
+
+
+def test_ranges_read_naturally():
+    late = (0.0, 1.0)
+    assert [format_range("months_late_now", late, i) for i in range(3)] == ["0", "1", "2 or more"]
+    times = (0.0, 3.0, 5.0)
+    labels = [format_range("times_late_6m", times, i) for i in range(4)]
+    assert labels == ["0", "1 to 3", "4 to 5", "6"]
+    assert format_range("paid_avg", (0.0, 2049.6), 0) == "0"
+    assert format_range("paid_avg", (0.0, 2049.6), 1) == "over 0, up to 2,050"
+    assert format_range("utilisation_avg", (0.414,), 1) == "over 41%"
 
 
 def test_every_feature_is_described(parts):

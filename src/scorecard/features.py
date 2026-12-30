@@ -15,14 +15,14 @@ DESCRIPTIONS = {
     "worst_late_6m": "Worst delay in the last 6 months",
     "times_late_6m": "Number of months paid late, last 6 months",
     "worst_late_prior": "Worst delay in the 5 months before the latest",
-    "credit_limit": "Credit limit",
+    "credit_limit": "Credit limit (NT$)",
     "utilisation_now": "Share of the limit in use now",
     "utilisation_avg": "Average share of the limit in use",
     "utilisation_change": "Change in limit use over 6 months",
     "payment_ratio_now": "Share of the last bill that was paid",
     "payment_ratio_avg": "Average share of each bill that was paid",
-    "paid_avg": "Average monthly payment",
-    "paid_smallest": "Smallest monthly payment",
+    "paid_avg": "Average monthly payment (NT$)",
+    "paid_smallest": "Smallest monthly payment (NT$)",
     "missed_payments": "Months with a bill due but nothing paid",
 }
 
@@ -43,6 +43,35 @@ RISK_DIRECTION = {
     "paid_smallest": -1,
     "missed_payments": 1,
 }
+
+MONEY = {"credit_limit", "paid_avg", "paid_smallest"}
+COUNTS = {
+    "months_late_now", "worst_late_6m", "times_late_6m", "worst_late_prior", "missed_payments"
+}
+
+MOST = {"times_late_6m": 6, "missed_payments": 5}  # these counts cannot go higher
+
+
+def format_value(feature: str, value: float) -> str:
+    """A value the way a person would write it: 2, 1,204 or 41%."""
+    return f"{value:,.0f}" if feature in MONEY | COUNTS else f"{value:.0%}"
+
+
+def format_range(feature: str, edges: tuple[float, ...], i: int) -> str:
+    """The values that fall in bin ``i``, which holds ``edges[i-1] < x <= edges[i]``."""
+    if not edges:
+        return "any"
+    if feature in COUNTS:
+        low = 0 if i == 0 else int(edges[i - 1]) + 1
+        if i == len(edges):
+            return str(low) if low == MOST.get(feature) else f"{low} or more"
+        return str(low) if low == int(edges[i]) else f"{low} to {int(edges[i])}"
+    if i == 0:
+        # Payments and limits cannot be negative, so "up to 0" is just 0.
+        zero = feature in MONEY and edges[0] == 0
+        return "0" if zero else f"up to {format_value(feature, edges[0])}"
+    low = f"over {format_value(feature, edges[i - 1])}"
+    return low if i == len(edges) else f"{low}, up to {format_value(feature, edges[i])}"
 
 
 def build_features(accounts: pd.DataFrame) -> pd.DataFrame:

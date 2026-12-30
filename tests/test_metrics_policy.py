@@ -28,6 +28,12 @@ def test_calibration_error_spots_a_biased_model(scored):
     assert metrics.calibration_error(y, np.clip(p + 0.2, 0, 1)) > 0.15
 
 
+def test_chance_calibration_error_shrinks_with_sample_size(scored):
+    _, p = scored
+    many = metrics.calibration_noise(np.tile(p, 4), draws=50)
+    assert 0 < many < metrics.calibration_noise(p, draws=50) < 0.03
+
+
 def test_capture_rate():
     assert metrics.capture_rate([1, 0, 0, 1], [0.9, 0.1, 0.2, 0.3], share=0.25) == 0.5
 

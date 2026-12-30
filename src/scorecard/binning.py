@@ -44,20 +44,6 @@ class FeatureBinning:
     def transform(self, x) -> np.ndarray:
         return np.asarray(self.woe)[self.assign(x)]
 
-    def label(self, i: int) -> str:
-        """Readable range of bin ``i``."""
-        if not self.edges:
-            return "any value"
-        if i == 0:
-            return f"up to {_number(self.edges[0])}"
-        if i == len(self.edges):
-            return f"over {_number(self.edges[-1])}"
-        return f"over {_number(self.edges[i - 1])}, up to {_number(self.edges[i])}"
-
-
-def _number(v: float) -> str:
-    return f"{v:,.0f}" if abs(v) >= 100 else f"{v:.3g}"
-
 
 def _merge(stats: np.ndarray, edges: list[float], i: int) -> np.ndarray:
     """Merge bin i with bin i + 1."""
@@ -121,15 +107,33 @@ def fit_binning(
         else:
             break
 
-    bads = stats[:, 1]
-    goods = stats[:, 0] - bads
+    return _from_counts(name, edges, stats[:, 0], stats[:, 1])
+
+
+def _from_counts(name: str, edges, size: np.ndarray, bads: np.ndarray) -> FeatureBinning:
+    goods = size - bads
     good_share, bad_share = goods / goods.sum(), bads / bads.sum()
     woe = np.log(good_share / bad_share)
     return FeatureBinning(
         name=name,
         edges=tuple(edges),
         woe=tuple(float(w) for w in woe),
-        count=tuple(int(n) for n in stats[:, 0]),
-        bad_rate=tuple(float(r) for r in bads / stats[:, 0]),
+        count=tuple(int(n) for n in size),
+        bad_rate=tuple(float(r) for r in bads / size),
         iv=float(((good_share - bad_share) * woe).sum()),
     )
+
+
+def merge_equal(binning: FeatureBinning, points) -> tuple[FeatureBinning, tuple[int, ...]]:
+    """Join neighbouring bins that are worth the same points."""
+    points = np.asarray(points)
+    starts = np.flatnonzero(np.r_[True, points[1:] != points[:-1]])
+    size = np.asarray(binning.count, dtype=float)
+    bads = np.rint(size * np.asarray(binning.bad_rate))
+    merged = _from_counts(
+        binning.name,
+        [binning.edges[i - 1] for i in starts[1:]],
+        np.add.reduceat(size, starts),
+        np.add.reduceat(bads, starts),
+    )
+    return merged, tuple(int(p) for p in points[starts])

@@ -11,20 +11,15 @@ lender, so it cannot judge a new applicant.
 
 ## How it was built
 
-1. 35 repeated clients are dropped, then clients are split 60/20/20 into train, validation and
-   test, with equal default rates.
-2. Thirteen candidate features are computed from account history.
-3. Each feature is cut into at most six bins on the training clients. Bins are merged until the
-   default rate moves one way only and each holds at least 3% of clients.
-4. A feature is dropped if it is weak, moves against its expected direction, repeats a stronger
-   feature, or adds almost nothing next to the others.
-5. A logistic regression on the bins' weights of evidence is converted to whole-number points.
+Clients are split 60/20/20 into train, validation and test after dropping 35 repeats. The scorecard
+is fitted on the training clients only: ranges, then selection, then points. [method.md](method.md)
+explains each step.
 
-The probability is read off the rounded score, so the points table is the entire model. It can be
-checked with pencil and paper.
-
-Validation clients guided design choices. An earlier draft with two more features was also compared
-on validation only. The test figures were not used to choose between versions.
+**How the test clients were used.** This is the third version of the scorecard, and each version was
+measured on the same test clients, with an AUC of 0.759, 0.758 and 0.762. The changes between
+versions were chosen on train and validation clients, but the test clients are no longer entirely
+untouched. The cross-validated figures in the [results](results.md#where-the-accuracy-goes) do not
+depend on them.
 
 ## Known limits
 
@@ -32,6 +27,11 @@ on validation only. The test figures were not used to choose between versions.
   22% is far above a normal portfolio.
 - **No test through time.** All clients share one snapshot date, so the split is random. Accuracy
   in a later month would probably be lower.
+- **Too harsh at the very top.** In the riskiest tenth of test clients it predicted 72% defaults
+  and 66% occurred. Overall calibration error is 0.023, about twice what chance alone would give.
+  Points simply add up, so several bad signs together can overstate the risk.
+- **Too kind to clients who pay in full.** Those with the latest status "paid duly" defaulted more
+  often than predicted, 17.0% against 13.7%. The scorecard only sees that they are not late.
 - **Undocumented codes.** Repayment status -2 and 0 are not defined by the source.
 - **Assumed economics.** The cutoff depends on a 75% loss and a 15% margin that are not in the data.
   Change them with `--lgd` and `--margin`.
@@ -43,5 +43,5 @@ on validation only. The test figures were not used to choose between versions.
 
 Sex, age, education and marital status are never inputs, but leaving them out does not make a model
 fair: account history can still differ between groups. The [results](results.md#fairness-audit)
-compare groups. The largest gaps are by education and age, and no group in the audit falls below an
-impact ratio of 0.80. That rule of thumb is a prompt to look closer, not a legal test.
+compare groups. The largest gaps are by education and age. The lowest impact ratio is 0.83, for
+clients whose education ended at high school, against a common warning level of 0.80. That rule of thumb is a prompt to look closer, not a legal test.

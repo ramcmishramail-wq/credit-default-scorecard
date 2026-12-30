@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from scorecard.binning import FeatureBinning, fit_binning
+from scorecard.binning import FeatureBinning, fit_binning, merge_equal
 
 
 def sample(slope=2.0, n=5000, seed=0):
@@ -47,6 +47,17 @@ def test_edges_belong_to_the_lower_bin():
 def test_constant_feature_carries_nothing():
     b = fit_binning("x", np.ones(100), np.tile([0, 1], 50))
     assert b.edges == () and b.iv == 0
+
+
+def test_merging_equal_points_matches_the_joined_sample():
+    x, y = sample()
+    b = fit_binning("x", x, y, max_bins=4)
+    merged, points = merge_equal(b, [30, 10, 10, 0])
+    assert points == (30, 10, 0)
+    assert merged.edges == (b.edges[0], b.edges[2])
+    assert sum(merged.count) == len(x)
+    which = merged.assign(x)
+    assert [y[which == i].mean() for i in range(3)] == pytest.approx(merged.bad_rate)
 
 
 def test_heavily_tied_feature():
