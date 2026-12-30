@@ -8,9 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .data import DEFAULT_PATH, clean, load_raw, read_accounts, split
+from .data import DEFAULT_PATH, TARGET, clean, load_raw, read_accounts, split
 from .features import build_features, format_value
-from .metrics import psi
+from .metrics import auc, calibration_error, calibration_noise, calibration_table, psi
 from .model import Scorecard
 from .policy import Economics
 from .whatif import SCENARIOS, score_path
@@ -39,7 +39,7 @@ def _score(args) -> None:
     features = build_features(accounts)
     cutoff = args.cutoff
     if cutoff is None:
-        cutoff = int(np.ceil(card.scaling.score_from_pd(Economics().break_even_pd)))
+        cutoff = card.cutoff(Economics().break_even_pd)
     score = card.score(features)
     out = accounts[["id"]].copy() if "id" in accounts else accounts[[]].copy()
     out["score"] = score
@@ -77,10 +77,14 @@ def _recalibrate(args) -> None:
 
 
 def _monitor(args) -> None:
-    """Compare new accounts with the clients the scorecard was built on."""
+    """Compare new accounts with the clients the scorecard was built on.
+
+    When the file says who defaulted, compare that with what was predicted as well.
+    """
     card = Scorecard.load(args.model)
     reference = build_features(split(clean(load_raw(args.data))).train)
-    new = build_features(read_accounts(args.accounts))
+    accounts = read_accounts(args.accounts)
+    new = build_features(accounts)
     if len(new) < MIN_MONITOR:
         raise ValueError(f"need at least {MIN_MONITOR} accounts to compare, got {len(new)}")
     print(f"{'':<22}PSI")
@@ -91,6 +95,15 @@ def _monitor(args) -> None:
         value = psi(a, b)
         verdict = "stable" if value < 0.1 else "watch" if value < 0.25 else "shifted"
         print(f"{name:<22}{value:.3f}  {verdict}")
+
+    if TARGET in accounts:
+        y, p = accounts[TARGET], card.predict_pd(new)
+        print(f"\n{'clients, safest first':<24}{'predicted':>9}{'actual':>9}")
+        for i, row in enumerate(calibration_table(y, p, 5).itertuples(), start=1):
+            print(f"{f'group {i} ({row.clients:,})':<24}{row.predicted:>9.1%}{row.observed:>9.1%}")
+        print(f"{'all':<24}{p.mean():>9.1%}{y.mean():>9.1%}")
+        print(f"\nAUC {auc(y, p):.3f}. Average gap {calibration_error(y, p) * 100:.1f} points; "
+              f"a perfect model would show about {calibration_noise(p) * 100:.1f} by chance.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -118,7 +131,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", type=Path, default=MODEL)
     p.add_argument("--scenario", choices=SCENARIOS, action="append", help="default: all")
     p.add_argument("--months", type=int, default=6)
-    p.add_argument("--spending", type=float, default=0.0, help="new purchases each month")
+    p.add_argument("--spending", type=float,
+                   help="new purchases each month; default: as in the client's own history")
     p.set_defaults(run=_whatif)
 
     p = commands.add_parser("recalibrate", help="shift scores to a different default rate")

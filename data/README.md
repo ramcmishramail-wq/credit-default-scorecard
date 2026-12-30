@@ -23,5 +23,14 @@ clients of a bank in Taiwan, April to September 2005, and whether each defaulted
 | `PAY_AMT1` to `PAY_AMT6` | Amount paid, September back to April |
 | `default.payment.next.month` | 1 = defaulted in October 2005 |
 
-The data dictionary defines -1 (paid duly) and 1 to 9 for repayment status. The file also holds -2
-and 0, which it does not define. This project treats every value of 0 or less as "not late".
+## Things to know before using it
+
+- **Undefined codes.** The data dictionary defines -1 (paid duly) and 1 to 9 for repayment status. The
+  file also holds -2 and 0, which it does not define. This project treats every value of 0 or less as
+  "not late".
+- **"One month late" appears almost only in September.** 12% of clients carry code 1 in that month and
+  0.1% in August. Nearly a third of those clients had no bill to pay. Counts of late months are
+  therefore not comparable between September and earlier months.
+- **Clients without bills are not safe.** About 3% had no bill in six months, and 37% of them
+  defaulted, against 22% overall.
+- **Repeats.** 35 rows are copies of another client in everything but the id, and are dropped.

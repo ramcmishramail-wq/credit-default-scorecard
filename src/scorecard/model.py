@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -14,28 +15,49 @@ from sklearn.linear_model import LogisticRegression
 from .binning import FeatureBinning, fit_binning, merge_equal
 from .features import DESCRIPTIONS, RISK_DIRECTION, format_range
 
-FORMAT = 2
+FORMAT = 3
+FORMS = ("classic", "ranges", "ceiling")
+
+# Left out on purpose, whatever the data says. The fairness audit shows why.
+EXCLUDED = {"credit_limit": "left out by choice: it widens gaps between groups and adds little"}
 
 
 @dataclass(frozen=True)
 class Scaling:
-    """``base_score`` means ``base_odds`` good:bad; every ``pdo`` points doubles the odds."""
+    """How points translate into a probability of default (PD).
+
+    A score of ``base_score`` means ``base_odds`` good clients for each defaulter. For safe
+    clients, every ``pdo`` more points halves the risk. For risky ones the PD levels off and
+    never passes ``ceiling``.
+    """
 
     base_score: float = 600
     base_odds: float = 20
     pdo: float = 40
+    ceiling: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not 1 / (1 + self.base_odds) < self.ceiling <= 1:
+            raise ValueError("ceiling must be at most 1 and above the PD at the base score")
 
     @property
     def factor(self) -> float:
         return self.pdo / np.log(2)
 
+    @property
+    def _odds_at_base(self) -> float:
+        """Odds, before the ceiling is applied, that give the promised PD at ``base_score``."""
+        return self.ceiling * (1 + self.base_odds) - 1
+
     def pd_from_score(self, score) -> np.ndarray:
-        log_odds = (np.asarray(score, float) - self.base_score) / self.factor
-        return 1 / (1 + self.base_odds * np.exp(log_odds))
+        doublings = (np.asarray(score, float) - self.base_score) / self.pdo
+        return self.ceiling / (1 + self._odds_at_base * 2.0**doublings)
 
     def score_from_pd(self, pd_) -> np.ndarray:
         pd_ = np.asarray(pd_, float)
-        return self.base_score + self.factor * np.log((1 - pd_) / pd_ / self.base_odds)
+        if not ((pd_ > 0) & (pd_ < self.ceiling)).all():
+            raise ValueError(f"no score has this PD: it must lie between 0 and {self.ceiling:.3f}")
+        return self.base_score + self.pdo * np.log2((self.ceiling / pd_ - 1) / self._odds_at_base)
 
 
 @dataclass(frozen=True)
@@ -73,23 +95,34 @@ class Scorecard:
 
     def reasons(self, features: pd.DataFrame, top: int = 3) -> list[list[dict]]:
         """Main reasons a score is low: points lost against the average client."""
-        contributions = self.contributions(features)
-        gap = contributions - pd.Series(self.average_points)
-        result = []
-        for (_, row), (_, values) in zip(
-            gap[self.features].iterrows(), features.iterrows(), strict=True
-        ):
-            worst = row[row <= -0.5].sort_values(kind="stable").head(top)
-            result.append([
+        names = self.features
+        average = np.array([self.average_points[f] for f in names])
+        gap = self.contributions(features)[names].to_numpy(float) - average
+        values = features[names].to_numpy(float)
+        worst = np.argsort(gap, axis=1, kind="stable")[:, :top]
+        return [
+            [
                 {
-                    "feature": f,
-                    "description": DESCRIPTIONS.get(f, f),
-                    "value": float(values[f]),
-                    "points_vs_average": round(float(loss), 1),
+                    "feature": names[j],
+                    "description": DESCRIPTIONS.get(names[j], names[j]),
+                    "value": float(values[i, j]),
+                    "points_vs_average": round(float(gap[i, j]), 1),
                 }
-                for f, loss in worst.items()
-            ])
-        return result
+                for j in row
+                if gap[i, j] <= -0.5
+            ]
+            for i, row in enumerate(worst)
+        ]
+
+    def cutoff(self, break_even_pd: float) -> int:
+        """Lowest score whose PD does not exceed ``break_even_pd``.
+
+        When even the riskiest clients are worth keeping, this is the lowest score there is.
+        """
+        if break_even_pd >= self.scaling.ceiling:
+            return self.base_points
+        exact = float(self.scaling.score_from_pd(break_even_pd))
+        return max(self.base_points, int(np.ceil(exact - 1e-9)))
 
     def recalibrate(self, features: pd.DataFrame, default_rate: float) -> Scorecard:
         """Same ranking, new level: shift every score so the mean PD matches ``default_rate``.
@@ -98,8 +131,9 @@ class Scorecard:
         scorecard was built on. The shift is a whole number of points, so the match is close
         rather than exact.
         """
-        if not 0 < default_rate < 1:
-            raise ValueError("default_rate must lie strictly between 0 and 1")
+        ceiling = self.scaling.ceiling
+        if not 0 < default_rate < ceiling:
+            raise ValueError(f"default_rate must lie between 0 and the ceiling of {ceiling:.3f}")
         score = self.score(features)
         low, high = -100 * self.scaling.pdo, 100 * self.scaling.pdo
         for _ in range(60):
@@ -149,17 +183,23 @@ class Scorecard:
 
 
 def _fit_steps(
-    binnings: dict[str, FeatureBinning], features: pd.DataFrame, y: np.ndarray
-) -> tuple[float, dict[str, np.ndarray]]:
+    binnings: dict[str, FeatureBinning],
+    features: pd.DataFrame,
+    y: np.ndarray,
+    ceiling: bool,
+    start: float = 0.1,
+) -> tuple[float, dict[str, np.ndarray], float]:
     """Give every bin its own weight, while a riskier bin can never look safer.
 
     A classic scorecard gives each feature one weight, which stretches all its bins alike and
     leaves some of them systematically too harsh or too kind. Here the model is
 
-        log odds of default = a + sum over features of (steps up to the client's bin)
+        z = a + sum over features of (steps up to the client's bin)
+        PD = c / (1 + exp(-z))
 
-    where bins are ordered from safest to riskiest and every step is at least 0. This is a
-    convex problem with one best answer. Returns ``a`` and each bin's log odds.
+    where bins are ordered from safest to riskiest and every step is at least 0. ``c`` is the
+    ceiling that risk levels off at; it stays 1 unless ``ceiling`` is set. ``start`` is the
+    first guess for every step. Returns ``a``, each bin's share of ``z``, and ``c``.
     """
     ranks, sizes = [], []
     for f, b in binnings.items():
@@ -177,15 +217,22 @@ def _fit_steps(
     ).astype(float)
 
     def loss(beta):
-        z = x @ beta
-        value = (size * np.logaddexp(0, z) - bad * z).sum() / len(y)
-        return value, x.T @ (size / (1 + np.exp(-z)) - bad) / len(y)
+        """Average negative log likelihood and its gradient."""
+        z, c = x @ beta[:-1], beta[-1]
+        risk = 1 / (1 + np.exp(-z))
+        p = np.clip(c * risk, 1e-12, 1 - 1e-12)
+        value = -(bad * np.log(p) + (size - bad) * np.log1p(-p)).sum() / len(y)
+        slope = (size * p - bad) / (p * (1 - p)) / len(y)  # with respect to p
+        by_step = x.T @ (slope * c * risk * (1 - risk))
+        return value, np.r_[by_step, slope @ risk if ceiling else 0.0]
 
-    start = np.zeros(x.shape[1])
-    start[0] = np.log(y.mean() / (1 - y.mean()))
+    c = 0.9 if ceiling else 1.0
+    first = np.full(x.shape[1] + 1, start)
+    first[0], first[-1] = np.log(y.mean() / (c - y.mean())) - start * sum(sizes) / 2, c
     fit = minimize(
-        loss, start, jac=True, method="L-BFGS-B",
-        bounds=[(None, None)] + [(0, None)] * sum(sizes),
+        loss, first, jac=True, method="L-BFGS-B",
+        bounds=[(None, None)] + [(0, None)] * sum(sizes) + [(y.mean(), 1) if ceiling
+                                                            else (1, 1)],
         options={"maxiter": 5000, "maxfun": 20_000, "ftol": 1e-14, "gtol": 1e-8},
     )
     weights, position = {}, 1
@@ -193,31 +240,38 @@ def _fit_steps(
         by_risk = np.r_[0, np.cumsum(fit.x[position : position + n])]
         weights[f] = by_risk if b.direction >= 0 else by_risk[::-1]
         position += n
-    return float(fit.x[0]), weights
+    return float(fit.x[0]), weights, float(fit.x[-1])
 
 
 def fit_scorecard(
     features: pd.DataFrame,
     y,
     scaling: Scaling | None = None,
-    min_iv: float = 0.02,
+    min_iv: float = 0.01,
     max_correlation: float = 0.8,
-    min_weight: float = 0.1,
     max_bins: int = 6,
-    own_bin_weights: bool = True,
+    form: str = "ceiling",
+    exclude: Iterable[str] = tuple(EXCLUDED),
 ) -> Scorecard:
     """Bin, select, fit and scale. Uses only the sample it is given.
 
     A feature is dropped when it carries little information, moves against its expected
-    direction, repeats a stronger one, or adds almost nothing (or the wrong sign) once the
-    other features are known. ``own_bin_weights=False`` gives the classic scorecard, with one
-    weight per feature.
+    direction, repeats a stronger one, or would earn points for riskier behaviour once the
+    other features are known.
+
+    ``form`` is "ceiling" for the full model, "ranges" to let risk rise all the way to 1, or
+    "classic" for the textbook scorecard with one weight per feature. Features named in
+    ``exclude`` are not considered.
     """
+    if form not in FORMS:
+        raise ValueError(f"form must be one of: {', '.join(FORMS)}")
     scaling = scaling or Scaling()
     y = np.asarray(y, dtype=int)
-    binnings = {f: fit_binning(f, features[f], y, max_bins=max_bins) for f in features}
+    exclude = [f for f in exclude if f in features]
+    candidates = [f for f in features if f not in exclude]
+    binnings = {f: fit_binning(f, features[f], y, max_bins=max_bins) for f in candidates}
     woe = pd.DataFrame({f: b.transform(features[f]) for f, b in binnings.items()})
-    dropped: dict[str, str] = {}
+    dropped = {f: EXCLUDED.get(f, "excluded by the caller") for f in exclude}
     kept: list[str] = []
     for f in sorted(binnings, key=lambda f: -binnings[f].iv):
         if binnings[f].iv < min_iv:
@@ -237,20 +291,23 @@ def fit_scorecard(
             raise ValueError("no feature carries enough information to build a scorecard")
         model = LogisticRegression(max_iter=1000).fit(woe[kept], y)
         weights = -model.coef_[0]  # log odds of being good per unit of WOE
-        if weights.min() >= min_weight:
+        if weights.min() > 0:
             break
         worst = kept[int(weights.argmin())]
-        dropped[worst] = f"weight {weights.min():.3f} is below {min_weight} next to the others"
+        dropped[worst] = "its effect turns around next to the other features"
         kept.remove(worst)
 
-    if own_bin_weights:
-        intercept, log_odds = _fit_steps({f: binnings[f] for f in kept}, features, y)
-    else:
+    if form == "classic":
         intercept = model.intercept_[0]
         log_odds = {f: -w * np.asarray(binnings[f].woe) for f, w in zip(kept, weights, strict=True)}
+    else:
+        intercept, log_odds, ceiling = _fit_steps(
+            {f: binnings[f] for f in kept}, features, y, ceiling=form == "ceiling"
+        )
+        scaling = replace(scaling, ceiling=ceiling)
 
     # Shift each feature so that its worst bin is worth 0 points.
-    base = scaling.base_score - scaling.factor * (intercept + np.log(scaling.base_odds))
+    base = scaling.base_score - scaling.factor * (intercept + np.log(scaling._odds_at_base))
     points = {}
     for f, risk in log_odds.items():
         base -= scaling.factor * risk.max()

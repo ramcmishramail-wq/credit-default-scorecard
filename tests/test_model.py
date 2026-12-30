@@ -6,8 +6,9 @@ import pytest
 
 from scorecard.data import TARGET
 from scorecard.features import RISK_DIRECTION, build_features
+from scorecard.ladder import overstated_top
 from scorecard.metrics import auc, brier, calibration_error
-from scorecard.model import Scaling, Scorecard, fit_scorecard
+from scorecard.model import Scaling, Scorecard, _fit_steps, fit_scorecard
 
 
 @pytest.fixture(scope="module")
@@ -20,6 +21,26 @@ def test_scaling_means_what_it_says():
     odds = [(1 - p) / p for p in s.pd_from_score([600, 640, 560])]
     assert odds == pytest.approx([20, 40, 10])
     assert s.score_from_pd(s.pd_from_score(517)) == pytest.approx(517)
+
+
+def test_risk_levels_off_at_the_ceiling():
+    s = Scaling(600, 20, 40, ceiling=0.75)
+    assert s.pd_from_score(600) == pytest.approx(1 / 21)
+    assert s.pd_from_score(-5000) == pytest.approx(0.75)
+    assert s.pd_from_score(1000) / s.pd_from_score(1040) == pytest.approx(2, abs=0.01)
+    assert s.score_from_pd(s.pd_from_score([300, 517])) == pytest.approx([300, 517])
+    with pytest.raises(ValueError, match="between 0 and 0.750"):
+        s.score_from_pd(0.8)
+    with pytest.raises(ValueError, match="ceiling"):
+        Scaling(ceiling=0.04)
+
+
+def test_cutoff_is_the_lowest_score_worth_keeping(card):
+    cutoff = card.cutoff(1 / 6)
+    at, below = card.scaling.pd_from_score([cutoff, cutoff - 1])
+    assert at <= 1 / 6 < below
+    # Where even the worst client is worth keeping, everyone passes.
+    assert card.cutoff(0.9) == card.base_points
 
 
 def test_points_follow_the_expected_direction(card):
@@ -41,21 +62,48 @@ def test_accuracy_and_calibration(card, parts, valid):
 
 
 def test_every_range_is_calibrated(card, parts):
-    """Weights per bin should leave no range of any feature too harsh or too kind."""
+    """No range of any feature is too harsh or too kind by more than chance explains."""
     x, y = build_features(parts.train), parts.train[TARGET].to_numpy()
     p = card.predict_pd(x)
     for f in card.features:
         which = card.binnings[f].assign(x[f])
         for i in range(len(card.points[f])):
-            assert p[which == i].mean() == pytest.approx(y[which == i].mean(), abs=0.015), (f, i)
+            here = which == i
+            chance = np.sqrt((p[here] * (1 - p[here])).sum()) / here.sum()
+            assert abs(p[here].mean() - y[here].mean()) < 2.5 * chance, (f, i)
 
 
-def test_own_bin_weights_beat_the_classic_scorecard(card, parts, valid):
+def test_each_form_improves_on_the_one_before(card, parts, valid):
     x, y = build_features(parts.train), parts.train[TARGET]
-    classic = fit_scorecard(x, y, own_bin_weights=False)
-    assert classic.features == card.features
-    y = parts.valid[TARGET]
-    assert brier(y, card.predict_pd(valid)) < brier(y, classic.predict_pd(valid))
+    forms = [fit_scorecard(x, y, form=form) for form in ("classic", "ranges")] + [card]
+    assert all(f.features == card.features for f in forms)
+    errors = [brier(parts.valid[TARGET], f.predict_pd(valid)) for f in forms]
+    assert errors[0] > errors[1] > errors[2]
+    with pytest.raises(ValueError, match="form"):
+        fit_scorecard(x, y, form="cubic")
+
+
+def test_ceiling_stops_overstating_the_riskiest_clients(card, parts):
+    accounts = pd.concat([parts.train, parts.valid])
+    x, y = build_features(accounts), accounts[TARGET].to_numpy()
+    without = fit_scorecard(build_features(parts.train), parts.train[TARGET], form="ranges")
+    assert overstated_top(y, without.predict_pd(x)) > 0.05
+    assert abs(overstated_top(y, card.predict_pd(x))) < 0.03
+
+
+def test_ceiling_fit_does_not_depend_on_where_it_starts(card, parts):
+    """The ceiling makes the problem non-convex, so check for other answers."""
+    x, y = build_features(parts.train), parts.train[TARGET].to_numpy()
+    fits = [_fit_steps(card.binnings, x, y, ceiling=True, start=s) for s in (0.01, 0.1, 0.5)]
+    assert [c for _, _, c in fits] == pytest.approx([card.scaling.ceiling] * 3, abs=0.002)
+    for f in card.features:
+        assert np.ptp([w[f] for _, w, _ in fits], axis=0).max() < 0.02, f
+
+
+def test_credit_limit_is_left_out_by_choice(card, parts):
+    assert "by choice" in card.dropped["credit_limit"]
+    x, y = build_features(parts.train), parts.train[TARGET]
+    assert "credit_limit" in fit_scorecard(x, y, exclude=()).features
 
 
 def test_neighbouring_bins_never_share_points(card):

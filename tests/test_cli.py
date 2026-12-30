@@ -8,6 +8,7 @@ from conftest import ROOT
 from scorecard.cli import main
 from scorecard.evaluate import run_study
 from scorecard.model import Scorecard
+from scorecard.policy import Economics
 from scorecard.report import write_report
 
 
@@ -33,7 +34,9 @@ def test_score_command(tmp_path):
     assert main(["score", "examples/accounts.csv", "--out", str(out)]) == 0
     t = pd.read_csv(out)
     assert list(t.columns) == ["id", "score", "pd", "decision", "reasons"]
-    assert ((t["score"] >= 520) == (t["decision"] == "keep")).all()
+    cutoff = Scorecard.load("models/scorecard.json").cutoff(Economics().break_even_pd)
+    assert ((t["score"] >= cutoff) == (t["decision"] == "keep")).all()
+    assert t["decision"].nunique() == 2
 
 
 def test_source_column_names_also_work(raw, tmp_path):
@@ -73,12 +76,16 @@ def test_recalibrate_command(tmp_path, parts, capsys):
 
 def test_monitor(parts, tmp_path, capsys):
     path = tmp_path / "new.csv"
-    parts.test.to_csv(path, index=False)
+    parts.valid.to_csv(path, index=False)
     assert main(["monitor", str(path)]) == 0
-    assert "shifted" not in capsys.readouterr().out
-    parts.test.assign(status_1=2).to_csv(path, index=False)
+    out = capsys.readouterr().out
+    assert "shifted" not in out
+    # The file says who defaulted, so predictions are checked against it.
+    assert "predicted" in out and f"{parts.valid['default'].mean():.1%}" in out
+    parts.valid.drop(columns="default").assign(status_1=2).to_csv(path, index=False)
     assert main(["monitor", str(path)]) == 0
-    assert "shifted" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "shifted" in out and "predicted" not in out
     assert main(["monitor", "examples/accounts.csv"]) == 1
 
 

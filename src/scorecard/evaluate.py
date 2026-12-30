@@ -10,13 +10,14 @@ import pandas as pd
 from . import metrics
 from .benchmark import challenger_inputs, tune_challenger
 from .data import TARGET, Split
-from .fairness import audit
+from .fairness import audit, point_gaps, rebuild_without
 from .features import build_features
 from .ladder import climb
 from .model import Scorecard, fit_scorecard
 from .policy import Economics, best_cutoff, cutoff_table
 from .portfolio import Book, stress_table
 from .robustness import Robustness, study_robustness
+from .timecheck import check_over_time, status_codes
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,10 @@ class Study:
     results: dict
     cutoffs: pd.DataFrame
     fairness: pd.DataFrame
+    point_gaps: pd.DataFrame
+    alternatives: pd.DataFrame
+    over_time: pd.DataFrame
+    one_month_late: pd.Series  # share of clients with status code 1, by month
     calibration: pd.DataFrame
     robustness: Robustness
     ladder: pd.DataFrame
@@ -62,7 +67,7 @@ def run_study(
     p_demo = with_demographics.predict_proba(challenger_inputs(test, demographics=True))[:, 1]
 
     # The cutoff follows from the economics and the calibrated PD. Validation data checks it.
-    cutoff = int(np.ceil(card.scaling.score_from_pd(economics.break_even_pd)))
+    cutoff = card.cutoff(economics.break_even_pd)
     approved = score >= cutoff
 
     def gap(y, a, b):
@@ -74,6 +79,10 @@ def run_study(
     )
 
     ladder = climb(development, settings, repeats=repeats)
+    alternatives = rebuild_without(development, economics, repeats=repeats)
+    over_time = check_over_time(train, valid)
+    fairness = audit(test, y, pd_, approved)
+    calibration = metrics.calibration_table(y, pd_)
     by_status = (
         pd.DataFrame({"status": test["status_1"].clip(upper=3), "actual": y, "predicted": pd_})
         .groupby("status")
@@ -105,8 +114,14 @@ def run_study(
             "auc_gain": gap(y, p_gbm, pd_),
             "auc_gain_interval": metrics.bootstrap(y, gap, p_gbm, pd_, draws=draws),
         },
-        "ladder": {row.rung: row.auc for row in ladder.itertuples()},
+        "riskiest_tenth": {
+            name: metrics.calibration_table(y, p).iloc[-1][["predicted", "observed"]].to_dict()
+            for name, p in (("scorecard", pd_), ("challenger", p_gbm))
+        },
+        "ladder": ladder.set_index("rung")[["auc", "brier", "overstated_top"]].to_dict("index"),
         "robustness": robustness.summary(),
+        "over_time": over_time.set_index("outcome_month").to_dict("index"),
+        "impact_ratios": dict(zip(fairness["group"], fairness["impact_ratio"], strict=True)),
         "portfolio": {
             "expected_loss_all": everyone.loss_rate(),
             "expected_loss_kept": kept.loss_rate(),
@@ -136,8 +151,12 @@ def run_study(
         cutoff=cutoff,
         results=results,
         cutoffs=cutoff_table(y, score, grid, economics),
-        fairness=audit(test, y, pd_, approved),
-        calibration=metrics.calibration_table(y, pd_),
+        fairness=fairness,
+        point_gaps=point_gaps(card, test, fairness),
+        alternatives=alternatives,
+        over_time=over_time,
+        one_month_late=status_codes(development).loc[1],
+        calibration=calibration,
         robustness=robustness,
         ladder=ladder,
         by_status=by_status,

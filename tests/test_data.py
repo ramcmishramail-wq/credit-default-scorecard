@@ -74,6 +74,18 @@ def test_features_by_hand():
     # The latest payment (paid_1) is set against the statement before it (bill_2).
     assert f["payment_ratio_now"] == pytest.approx(100 / 400)
     assert f["missed_payments"] == 1
+    assert f["paid_recent"] == pytest.approx(50)
+    assert f["months_billed"] == 6
+
+
+def test_an_earlier_window_never_looks_at_later_months():
+    window = (4, 5, 6)
+    before = build_features(account(status_4=2, bill_5=0.0), window)
+    later = {f"{c}_{m}": 9 for c in ("status", "bill", "paid") for m in (1, 2, 3)}
+    pd.testing.assert_frame_equal(
+        before, build_features(account(status_4=2, bill_5=0.0, **later), window)
+    )
+    assert before.loc[0, ["months_late_now", "months_billed"]].tolist() == [2, 2]
 
 
 def test_nothing_owed_counts_as_paid():
@@ -81,6 +93,7 @@ def test_nothing_owed_counts_as_paid():
                                **{f"paid_{m}": 0.0 for m in range(1, 7)})).iloc[0]
     assert f["payment_ratio_avg"] == 1
     assert f["missed_payments"] == 0
+    assert f["months_billed"] == 0
 
 
 def test_features_ignore_demographics_target_and_other_rows(parts):

@@ -11,12 +11,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.ticker import PercentFormatter
+from matplotlib.ticker import MultipleLocator, PercentFormatter
 
 from .calculator import render_calculator
 from .evaluate import Study
 from .features import DESCRIPTIONS
-from .ladder import RUNGS, STEP_FROM
+from .ladder import IDEAS, STEP_FROM
 
 BLUE, ORANGE = "#257de0", "#f47230"
 INK, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
@@ -102,6 +102,7 @@ def draw_figures(study: Study, folder: Path) -> None:
                     xycoords=("data", "axes fraction"), textcoords="offset points", color=MUTED)
         ax.set(title="Scores of clients who did and did not default", xlabel="Score",
                ylabel="Share of each group")
+        ax.yaxis.set_major_locator(MultipleLocator(0.05))
         ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
         ax.legend(loc="upper left")
         _save(fig, folder / "scores.png")
@@ -184,23 +185,53 @@ def render(study: Study) -> str:
         "Attribute": f["attribute"], "Group": f["group"], "Clients": f["clients"],
         "Actual default": f["default_rate"].map(_pct), "Predicted": f["predicted_pd"].map(_pct),
         "Kept": f["approval_rate"].map(_pct),
-        "Impact ratio": f["impact_ratio"].map("{:.2f}".format),
+        "Impact ratio": [
+            "best treated" if r.impact_ratio == 1
+            else f"{r.impact_ratio:.2f} ({r.impact_low:.2f} to {r.impact_high:.2f})"
+            for r in f.itertuples()
+        ],
         "Good clients kept": f["good_approval_rate"].map(_pct),
         "AUC": f["auc"].map("{:.3f}".format),
+    })
+    parts = study.point_gaps
+    parts = pd.concat([parts, parts.sum().to_frame("**All**").T])
+    gaps = parts.map("{:+.1f}".format).rename_axis("Feature").reset_index()
+    v = study.alternatives
+    alternatives = pd.DataFrame({
+        "Scorecard": v["scorecard"],
+        "AUC": v["auc"].map("{:.4f}".format),
+        "Profit per 100": (v["profit_per_client"] * 100).map("{:.2f}".format),
+        "Lowest impact ratio": [
+            f"{r.lowest_ratio:.2f}, {r.lowest_group}" for r in v.itertuples()
+        ],
+    })
+    o, code_1 = study.over_time, study.one_month_late.map(_pct)
+    over_time = pd.DataFrame({
+        "Month": o["outcome_month"], "Clients": o["clients"].map("{:,}".format),
+        "AUC of the July scorecard": o["auc"].map("{:.3f}".format),
+        "AUC if rebuilt for the month": o["auc_rebuilt"].map("{:.3f}".format),
+        "AUC of the latest delay alone": o["auc_latest_delay"].map("{:.3f}".format),
+        "Predicted": o["predicted"].map(_pct), "Actual": o["actual"].map(_pct),
     })
     sample = ", ".join(
         f"{v['clients']:,} {k} ({_pct(v['default_rate'])} default)" for k, v in r["sample"].items()
     )
     e = study.economics
     rob, book = r["robustness"], r["portfolio"]
+    top = {k: {n: _pct(v) for n, v in t.items()} for k, t in r["riskiest_tenth"].items()}
+    ours, boosted = top["scorecard"], top["challenger"]
+    top_gap = {k: f"{v * 100:+.1f}" for k, v in rob["riskiest_tenth_gap"].items()}
     steps = study.ladder
     ladder = pd.DataFrame({
         "Model": steps["label"],
         "AUC": steps["auc"].map("{:.4f}".format),
+        "Brier score": steps["brier"].map("{:.4f}".format),
+        "Riskiest 2.5% overstated by": (steps["overstated_top"] * 100).map("{:+.1f} points".format),
         "Compared with": [
-            RUNGS[STEP_FROM[k]] if k in STEP_FROM else "" for k in steps["rung"]
+            "" if k not in STEP_FROM else "this scorecard" if k in IDEAS else "the row above"
+            for k in steps["rung"]
         ],
-        "Change": ["" if np.isnan(v) else f"{v:+.4f}" for v in steps["step"]],
+        "AUC change": ["" if np.isnan(v) else f"{v:+.4f}" for v in steps["auc_step"]],
         "Better in": [
             "" if pd.isna(v) else f"{v} of {n}"
             for v, n in zip(steps["folds_better"], steps["folds"], strict=True)
@@ -245,6 +276,12 @@ Every figure below is on the test clients unless it says otherwise.
 A perfectly calibrated model would still show an error of about
 {s['calibration_error_by_chance']:.3f} on this many clients, by chance.
 
+In the riskiest tenth of test clients the scorecard predicts {ours['predicted']} defaults and
+{ours['observed']} occurred. Gradient boosting overstates its riskiest tenth too,
+{boosted['predicted']} against {boosted['observed']}. Much of that is this sample: over the
+[rebuilds](#would-other-clients-give-another-scorecard) on other clients the scorecard's gap is
+{top_gap['median']} points in the middle, with 90% between {top_gap['p5']} and {top_gap['p95']}.
+
 ![ROC curves](figures/roc.png)
 ![Calibration](figures/calibration.png)
 ![Score distribution](figures/scores.png)
@@ -252,7 +289,10 @@ A perfectly calibrated model would still show an error of about
 ## The scorecard
 
 Start from {study.scorecard.base_points} points and add the points of each matching row.
-A score of 600 means 20 good clients for each defaulter, and 40 more points doubles that.
+A score of 600 means 20 good clients for each defaulter, and from there every 40 points roughly
+halve the risk. At the low end the probability levels off at
+{_pct(study.scorecard.scaling.ceiling)}, because even clients with the worst records do not all
+default.
 
 {_markdown(card)}
 
@@ -267,8 +307,8 @@ cross-validation on the train and validation clients:
 
 {_markdown(ladder)}
 
-The last row is an idea that did not help: ranking clients who are late now with a scorecard of
-their own.
+The ceiling matters most for the riskiest clients, whose points otherwise keep adding up. The last
+two rows are ideas that did not help.
 
 ## Calibration by latest status
 
@@ -285,8 +325,27 @@ of the train and validation clients. Each rebuild was tested on the clients its 
   in 90% of rebuilds.
 - For a typical client, 90% of rebuilds put the probability of default within a band
   {rob['median_pd_range'] * 100:.1f} points wide.
+- Average gap between predicted and actual default rate:
+  {rob['calibration_error']['median'] * 100:.1f} points in the middle. A perfect model would show
+  about {rob['calibration_error_by_chance'] * 100:.1f} on as many clients, by chance.
+- The level where risk stops rising: {_pct(rob['ceiling']['p5'])} to {_pct(rob['ceiling']['p95'])}
+  in 90% of rebuilds.
 
 {_markdown(picked)}
+
+## Does it last?
+
+Default is only known for one month, so it cannot be tested through time. The repayment record can.
+The same recipe was built on the training clients to predict who would be 2 or more months behind in
+July, from the 3 months before. It was then applied, unchanged, to the validation clients.
+
+{_markdown(over_time)}
+
+The ranking does not age over these two months: a scorecard rebuilt for each month does no better.
+The predicted level holds in August but is far too high in September. The likely reason is how
+lateness was recorded: in September {code_1['September']} of clients carry the code for "one month
+late", against {code_1['August']} the month before, and fewer show as 2 months behind. A change like
+that calls for new probabilities, even when the ranking is fine.
 
 ## Cutoff
 
@@ -324,10 +383,24 @@ large balances default, which the formula ignores.
 ## Fairness audit
 
 Sex, age, education and marital status are never inputs. The impact ratio divides a group's
-share kept by that of the best-treated group; a common rule of thumb looks closer below 0.80.
-Groups under 100 test clients are left out.
+share kept by that of the best-treated group, with its 95% interval in brackets; a common rule of
+thumb looks closer below 0.80. Groups under 100 test clients are left out.
 
 {_markdown(fair)}
+
+**What makes the difference.** A score is a sum, so the gap between two groups' average scores
+splits exactly into the points from each feature. For each attribute, the group kept least often is
+compared with the one kept most often:
+
+{_markdown(gaps)}
+
+**What closing the gaps would cost.** The scorecard was rebuilt without one part at a time, and
+cross-validated on the train and validation clients:
+
+{_markdown(alternatives)}
+
+The credit limit adds almost nothing and widens the gap, which is why it is left out. It also
+passes on the bank's own earlier judgement of the client.
 
 Giving the four attributes to the gradient boosting model changes its AUC by
 {r['demographics']['auc_gain']:+.3f} (95% interval

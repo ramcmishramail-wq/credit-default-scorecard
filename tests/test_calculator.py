@@ -44,15 +44,24 @@ def test_no_real_client_is_called_contradictory(page, parts):
     assigned = [card.binnings[f].assign(x[f]) for f in card.features]
     bins = np.unique(np.column_stack(assigned), axis=0)
     size = [len(card.points[f]) for f in card.features]
-    # Late now, yet never late; and missed payments next to a large smallest payment.
-    at = {f: i for i, f in enumerate(card.features)}
-    never_late, missed = [0] * len(size), [0] * len(size)
-    never_late[at["months_late_now"]] = 1
-    missed[at["missed_payments"]], missed[at["paid_smallest"]] = 1, 1
-    out = run_core(page, f"[{bins.tolist()}.map(conflictOf), "
-                         f"{json.dumps([never_late, missed])}.map(conflictOf)]")
-    assert set(out[0]) == {None}
-    assert all(out[1])
+    top = dict(zip(card.features, [n - 1 for n in size], strict=True))
+    # Each of these picks the highest range of some features and the lowest of the others.
+    impossible = [
+        ({"months_late_now", "months_billed"}, "behind now"),
+        ({"missed_payments", "months_billed", "paid_smallest", "paid_avg", "paid_recent"},
+         "missed a payment"),
+        ({"missed_payments"}, "month with a bill"),
+        ({"utilisation_avg"}, "no bills"),
+        ({"paid_smallest", "paid_avg", "months_billed"}, "smallest payment cannot"),
+        ({"paid_recent", "months_billed"}, "last 2 payments"),
+    ]
+    picked = [[top[f] if f in high else 0 for f in card.features] for high, _ in impossible]
+    real, made_up = run_core(
+        page, f"[{bins.tolist()}.map(conflictOf), {json.dumps(picked)}.map(conflictOf)]"
+    )
+    assert set(real) == {None}
+    for answer, (high, words) in zip(made_up, impossible, strict=True):
+        assert answer and words in answer, high
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
@@ -60,7 +69,7 @@ def test_page_scores_like_python(page):
     card = Scorecard.load(ROOT / "models/scorecard.json")
     sizes = [len(card.points[f]) for f in card.features]
     bins = list(itertools.product(*map(range, sizes)))[::7]
-    costs = [(0.75, 0.15), (0.6, 0.02), (1.0, 0.9)]
+    costs = [(0.75, 0.15), (0.6, 0.02), (1.0, 0.9), (0.2, 0.9)]  # the last keeps everyone
     out = run_core(page, f"""{{
       scores: {json.dumps(bins)}.map((b) => [scoreOf(b), pdOf(scoreOf(b))]),
       cutoffs: {json.dumps(costs)}.map((c) => cutoffOf(...c)),
@@ -71,6 +80,5 @@ def test_page_scores_like_python(page):
     ])
     assert [s for s, _ in out["scores"]] == scores.tolist()
     assert [p for _, p in out["scores"]] == pytest.approx(card.scaling.pd_from_score(scores))
-    assert out["cutoffs"] == [
-        int(np.ceil(card.scaling.score_from_pd(Economics(*c).break_even_pd))) for c in costs
-    ]
+    assert out["cutoffs"] == [card.cutoff(Economics(*c).break_even_pd) for c in costs]
+    assert out["cutoffs"][-1] == card.base_points

@@ -17,14 +17,24 @@ main { max-width: 60rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
 h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
 h2 { font-size: 1.05rem; margin: 0 0 .75rem; }
 p { margin: 0 0 1rem; } .muted { color: var(--muted); }
-.columns { display: grid; gap: 2.5rem; margin-top: 2rem; }
-@media (min-width: 48rem) { .columns { grid-template-columns: 1fr 1fr; } }
+/* On a phone the score stays in sight above the form; on a wide screen it sits beside it. */
+.columns { display: grid; gap: 1.5rem 2.5rem; margin-top: 1rem; }
+.summary { position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: auto 1fr;
+  gap: 0 1rem; align-items: center; padding: .75rem 0; background: var(--bg);
+  border-bottom: 1px solid var(--line); }
+.summary p { margin: 0; } .summary #conflict { grid-column: 1 / 3; margin-top: .25rem; }
+@media (min-width: 48rem) {
+  .columns { grid-template: "client summary" auto "client why" 1fr / 1fr 1fr; margin-top: 2rem; }
+  .client { grid-area: client; } .why { grid-area: why; }
+  .summary { grid-area: summary; position: static; display: block; padding: 0; border: 0; }
+  .summary #conflict { margin-top: .75rem; }
+}
 label { display: block; margin-bottom: .9rem; }
 label span { display: block; font-size: .9rem; margin-bottom: .2rem; }
 select, input { width: 100%; padding: .5rem; font: inherit; color: inherit; background: var(--bg);
   border: 1px solid var(--muted); border-radius: 6px; }
-.score { font-size: 3.5rem; font-weight: 650; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.score { font-size: clamp(2.6rem, 6vw, 3.5rem); font-weight: 650; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: end; }
 .row { display: grid; grid-template-columns: 1fr 2.6rem; gap: 0 .5rem; align-items: center;
   margin-bottom: .7rem; font-size: .9rem; }
 .row b { grid-row: 1 / 3; grid-column: 2; text-align: right; font-weight: 600;
@@ -45,15 +55,15 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1.5rem 0; }
 <p class="muted">Describe a credit card client's last six months and see the score, the chance of
 default next month, and where the points come from. A learning project: not for real decisions.</p>
 <div class="columns">
-<section aria-labelledby="h-in"><h2 id="h-in">The client</h2><div id="inputs"></div>
+<section class="summary" aria-label="The score" aria-live="polite">
+<div class="score" id="score"></div><p id="verdict"></p><p id="conflict"></p></section>
+<section class="client" aria-labelledby="h-in"><h2 id="h-in">The client</h2><div id="inputs"></div>
 <hr><h2>What a mistake costs</h2><div class="pair">
 <label><span>Lost on a default, %</span><input id="lgd" type="number" min="1" max="100" value="75"></label>
 <label><span>Earned on a good client, %</span><input id="margin" type="number" min="1" max="100" value="15"></label>
 </div></section>
-<section aria-labelledby="h-out"><h2 id="h-out">The score</h2>
-<div aria-live="polite"><div class="score" id="score"></div><p id="verdict"></p><p id="conflict"></p></div>
-<h2>Points against the average client</h2><div id="bars"></div>
-</section></div>
+<section class="why" aria-labelledby="h-why"><h2 id="h-why">Points against the average client</h2>
+<div id="bars"></div></section></div>
 </main>
 <script>
 // <core> Pure functions; tests run them in Node against the Python scorecard.
@@ -61,29 +71,43 @@ const CARD = __CARD__;
 function scoreOf(bins) {
   return CARD.features.reduce((sum, f, i) => sum + f.points[bins[i]], CARD.base_points);
 }
+// Risk levels off at a ceiling, because even the worst records do not always default.
+const ODDS = CARD.ceiling * (1 + CARD.base_odds) - 1;
 function pdOf(score) {
-  return 1 / (1 + CARD.base_odds * 2 ** ((score - CARD.base_score) / CARD.pdo));
+  return CARD.ceiling / (1 + ODDS * 2 ** ((score - CARD.base_score) / CARD.pdo));
 }
 function cutoffOf(lgd, margin) {
   const p = margin / (margin + lgd);
-  return Math.ceil(CARD.base_score + CARD.pdo * Math.log2((1 - p) / p / CARD.base_odds) - 1e-9);
+  if (p >= CARD.ceiling) return CARD.base_points;
+  const exact = CARD.base_score + CARD.pdo * Math.log2((CARD.ceiling / p - 1) / ODDS);
+  return Math.max(CARD.base_points, Math.ceil(exact - 1e-9));
 }
 // Some answers rule each other out. Says which, or returns null when all can be true.
 function conflictOf(bins) {
+  // The range chosen for a feature. One the scorecard does not use could be anything.
   const at = (name) => {
     const i = CARD.features.findIndex((f) => f.name === name);
-    if (i < 0) return null;
+    if (i < 0) return { over: -Infinity, upTo: Infinity };
     const { edges } = CARD.features[i], b = bins[i];
     return { over: b === 0 ? -Infinity : edges[b - 1], upTo: b < edges.length ? edges[b] : Infinity };
   };
-  const late = at("months_late_now"), times = at("times_late_6m");
-  const missed = at("missed_payments"), least = at("paid_smallest"), mean = at("paid_avg");
-  if (late && times && late.over >= 0 && times.upTo <= 0)
+  const late = at("months_late_now"), times = at("times_late_6m"), missed = at("missed_payments");
+  const least = at("paid_smallest"), mean = at("paid_avg"), recent = at("paid_recent");
+  const billed = at("months_billed"), use = at("utilisation_avg");
+  if (late.over >= 0 && times.upTo <= 0)
     return "A client who is behind now has paid late in at least 1 month.";
-  if (missed && least && missed.over >= 0 && least.over >= 0)
+  if (missed.over >= 0 && least.over >= 0)
     return "A client who missed a payment has a smallest payment of 0.";
-  if (least && mean && least.over >= mean.upTo)
-    return "The smallest payment cannot be above the average payment.";
+  if (missed.over >= billed.upTo)
+    return "A payment can only be missed in a month with a bill.";
+  if (use.over >= 0 && billed.upTo <= 0)
+    return "A client with no bills does not use the limit.";
+  if (least.over >= 0 && least.over >= Math.min(mean.upTo, recent.upTo))
+    return "The smallest payment cannot be above an average payment.";
+  // Two of the six payments are the recent ones; the other four are at least the smallest.
+  const floor = (Math.max(recent.over, 0) + 2 * Math.max(least.over, 0)) / 3;
+  if (floor > 0 && floor >= mean.upTo)
+    return "The last 2 payments alone would make the average payment higher.";
   return null;
 }
 // </core>

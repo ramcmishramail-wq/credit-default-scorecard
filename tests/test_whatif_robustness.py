@@ -4,7 +4,7 @@ import pytest
 from scorecard.data import STATUS, TARGET
 from scorecard.features import build_features
 from scorecard.robustness import study_robustness
-from scorecard.whatif import next_month, score_path
+from scorecard.whatif import next_month, score_path, usual_spending
 
 
 @pytest.fixture(scope="module")
@@ -42,6 +42,17 @@ def test_paying_never_scores_below_missing(card, accounts):
     assert (good.loc[:, 1:] >= bad.loc[:, 1:]).all().all()
 
 
+def test_clients_keep_spending_as_before(card, accounts):
+    # A steady client who pays 100 of every bill and stays at 500 must spend 100 a month.
+    steady = accounts.head(1).assign(**{f"bill_{m}": 500.0 for m in range(1, 7)},
+                                     **{f"paid_{m}": 100.0 for m in range(1, 7)})
+    assert usual_spending(steady).tolist() == [100]
+    assert (usual_spending(accounts) >= 0).all()
+    default = score_path(card, accounts, "pays in full", 3)
+    same = score_path(card, accounts, "pays in full", 3, usual_spending(accounts))
+    assert default.equals(same)
+
+
 def test_old_delays_leave_the_record_after_six_months(accounts):
     for _ in range(6):
         accounts = next_month(accounts, "pays in full", spending=100)
@@ -67,13 +78,15 @@ def test_robustness_is_measured_and_repeatable(parts):
     a, b = (study_robustness(x, y, fresh, refits=4, seed=5) for _ in range(2))
     assert a.summary() == b.summary()
     assert a.auc.min() > 0.72
+    assert 0 < a.calibration_by_chance < np.median(a.calibration_error) < 0.03
+    assert (a.ceiling < 0.9).all()
     assert (a.pd_low <= a.pd_high).all()
 
 
-def test_core_features_survive_every_resample(parts):
+def test_same_features_survive_every_resample(card, parts):
     """The first version kept or dropped its strongest feature on a coin toss."""
     r = study_robustness(
         build_features(parts.train), parts.train[TARGET], build_features(parts.valid), refits=15
     )
-    for f in ("months_late_now", "times_late_6m", "paid_avg", "utilisation_avg"):
-        assert r.selected[f] >= 0.9, f
+    for f, share in r.selected.items():
+        assert share >= 0.9 if f in card.features else share <= 0.4, f

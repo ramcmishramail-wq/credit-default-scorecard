@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import HistGradientBoostingClassifier
+from joblib import Parallel, delayed
 
 from .benchmark import challenger_inputs, new_challenger
 from .data import TARGET
@@ -17,20 +17,22 @@ from .metrics import auc, brier
 from .model import fit_scorecard
 
 RUNGS = {
-    "classic": "Classic scorecard, one weight per feature",
-    "scorecard": "This scorecard, one weight per range",
-    "curves": "Same features, smooth curves instead of ranges",
-    "interactions": "Same features, which may also interact",
-    "all_inputs": "All inputs: gradient boosting",
+    "classic": "Classic scorecard: one weight per feature",
+    "ranges": "One weight per range",
+    "scorecard": "This scorecard: one weight per range and a ceiling",
+    "interactions": "Gradient boosting on the same features",
+    "all_inputs": "Gradient boosting on all inputs",
+    "curves": "Smooth curves instead of ranges, no ceiling",
     "split": "Two scorecards, for clients late now and not late",
 }
+IDEAS = ("curves", "split")  # tried next to the scorecard, not steps on the way up
 # What each rung is compared with.
 STEP_FROM = {
-    "scorecard": "classic",
-    "curves": "scorecard",
-    "interactions": "curves",
+    "ranges": "classic",
+    "scorecard": "ranges",
+    "interactions": "scorecard",
     "all_inputs": "interactions",
-    "split": "scorecard",
+    **dict.fromkeys(IDEAS, "scorecard"),
 }
 
 
@@ -44,51 +46,64 @@ def _two_scorecards(x: pd.DataFrame, y: np.ndarray, new: pd.DataFrame) -> np.nda
     return p
 
 
+def overstated_top(y: np.ndarray, p: np.ndarray, share: float = 0.025) -> float:
+    """Predicted minus actual default rate among the riskiest ``share`` of clients."""
+    top = p >= np.quantile(p, 1 - share)
+    return float(p[top].mean() - y[top].mean())
+
+
+def _one_round(
+    x: pd.DataFrame, everything: pd.DataFrame, y: np.ndarray, held: np.ndarray, settings: dict
+) -> dict[str, tuple[float, float, float]]:
+    """AUC, Brier score and overstated top of every rung, fitted on the other clients."""
+    fit = ~held
+    x_fit, y_fit = x[fit].reset_index(drop=True), y[fit]
+    cards = {form: fit_scorecard(x_fit, y_fit, form=form)
+             for form in ("classic", "ranges", "ceiling")}
+    same = x[cards["ceiling"].features]
+
+    def boosted(table: pd.DataFrame, **extra) -> np.ndarray:
+        model = new_challenger(**settings, **extra).fit(table[fit], y_fit)
+        return model.predict_proba(table[held])[:, 1]
+
+    predictions = {
+        "classic": cards["classic"].predict_pd(x[held]),
+        "ranges": cards["ranges"].predict_pd(x[held]),
+        "scorecard": cards["ceiling"].predict_pd(x[held]),
+        "interactions": boosted(same),
+        "all_inputs": boosted(everything),
+        "curves": boosted(same, interaction_cst="no_interactions"),
+        "split": _two_scorecards(x_fit, y_fit, x[held]),
+    }
+    return {
+        rung: (auc(y[held], p), brier(y[held], p), overstated_top(y[held], p))
+        for rung, p in predictions.items()
+    }
+
+
 def climb(
     accounts: pd.DataFrame, settings: dict | None = None, repeats: int = 2, seed: int = 0
 ) -> pd.DataFrame:
     """Repeated 5-fold cross-validation of every rung. ``settings`` tune the boosting rungs."""
-    settings = settings or {}
     y = accounts[TARGET].to_numpy()
     x, everything = build_features(accounts), challenger_inputs(accounts)
     rng = np.random.default_rng(seed)
-    scores: dict[str, list[tuple[float, float]]] = {rung: [] for rung in RUNGS}
-    for _ in range(repeats):
-        fold = rng.permutation(len(y)) % 5
-        for k in range(5):
-            fit, held = fold != k, fold == k
-            x_fit, y_fit = x[fit].reset_index(drop=True), y[fit]
-            card = fit_scorecard(x_fit, y_fit)
-            classic = fit_scorecard(x_fit, y_fit, own_bin_weights=False)
-
-            def boosted(
-                table: pd.DataFrame, fit=fit, held=held, y_fit=y_fit, **extra
-            ) -> np.ndarray:
-                model: HistGradientBoostingClassifier = new_challenger(**settings, **extra)
-                return model.fit(table[fit], y_fit).predict_proba(table[held])[:, 1]
-
-            predictions = {
-                "classic": classic.predict_pd(x[held]),
-                "scorecard": card.predict_pd(x[held]),
-                "curves": boosted(x[card.features], interaction_cst="no_interactions"),
-                "interactions": boosted(x[card.features]),
-                "all_inputs": boosted(everything),
-                "split": _two_scorecards(x_fit, y_fit, x[held]),
-            }
-            for rung, p in predictions.items():
-                scores[rung].append((auc(y[held], p), brier(y[held], p)))
-
+    folds = [rng.permutation(len(y)) % 5 for _ in range(repeats)]
+    rounds = Parallel(n_jobs=-1)(
+        delayed(_one_round)(x, everything, y, fold == k, settings or {})
+        for fold in folds
+        for k in range(5)
+    )
     rows = []
     for rung, label in RUNGS.items():
-        a, b = np.array(scores[rung]).T
-        step = a - np.array(scores[STEP_FROM[rung]])[:, 0] if rung in STEP_FROM else None
-        rows.append({
-            "rung": rung,
-            "label": label,
-            "auc": float(a.mean()),
-            "brier": float(b.mean()),
-            "step": None if step is None else float(step.mean()),
-            "folds_better": None if step is None else int((step > 0).sum()),
-            "folds": len(a),
-        })
-    return pd.DataFrame(rows).astype({"step": float, "folds_better": "Int64"})
+        scores = np.array([r[rung] for r in rounds])
+        row = {"rung": rung, "label": label, "folds": len(rounds),
+               "auc": scores[:, 0].mean(), "brier": scores[:, 1].mean(),
+               "overstated_top": scores[:, 2].mean(),
+               "auc_step": np.nan, "brier_step": np.nan, "folds_better": pd.NA}
+        if rung in STEP_FROM:
+            step = scores - np.array([r[STEP_FROM[rung]] for r in rounds])
+            row |= {"auc_step": step[:, 0].mean(), "brier_step": step[:, 1].mean(),
+                    "folds_better": int((step[:, 0] > 0).sum())}
+        rows.append(row)
+    return pd.DataFrame(rows).astype({"folds_better": "Int64"})

@@ -59,7 +59,7 @@ def _direction(x: np.ndarray, y: np.ndarray) -> int:
 
 
 def fit_binning(
-    name: str, x, y, max_bins: int = 6, min_share: float = 0.03, prebins: int = 40
+    name: str, x, y, max_bins: int = 6, min_share: float = 0.02, prebins: int = 40
 ) -> FeatureBinning:
     """Fit monotonic bins of ``x`` against ``y`` (1 = default)."""
     x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=int)

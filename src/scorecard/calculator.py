@@ -17,6 +17,7 @@ def render_calculator(card: Scorecard) -> str:
         "base_score": card.scaling.base_score,
         "base_odds": card.scaling.base_odds,
         "pdo": card.scaling.pdo,
+        "ceiling": card.scaling.ceiling,
         "features": [
             {
                 "name": f,

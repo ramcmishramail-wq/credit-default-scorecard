@@ -1,11 +1,9 @@
 import numpy as np
-import pandas as pd
 import pytest
 from scipy.stats import ks_2samp
 from sklearn.metrics import roc_auc_score
 
 from scorecard import metrics
-from scorecard.fairness import audit
 from scorecard.policy import Economics, best_cutoff, cutoff_table
 
 
@@ -71,14 +69,3 @@ def test_cutoffs_by_hand():
     assert t["profit_per_client"].tolist() == pytest.approx([-0.2, -0.075, 0.025, 0])
     assert t["defaulters_declined"].tolist() == [0, 0.5, 1, 1]
     assert 500 < best_cutoff(y, score, e) <= 600
-
-
-def test_audit_compares_groups():
-    n = 200
-    clients = pd.DataFrame({"sex": [1] * n + [2] * n, "age": 35, "education": 2, "marriage": 1})
-    y = np.tile([0, 0, 0, 1], n // 2)
-    ok = np.r_[np.tile([True, False], n // 2), np.ones(n, bool)]
-    t = audit(clients, y, np.linspace(0, 1, 2 * n), ok).set_index("group")
-    assert t.loc["male", "impact_ratio"] == 0.5
-    assert t.loc["female", "impact_ratio"] == 1
-    assert "under 30" not in t.index

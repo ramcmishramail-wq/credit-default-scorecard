@@ -5,10 +5,12 @@ Demographics are deliberately not used here: they are kept for the fairness audi
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 import pandas as pd
 
-from .data import BILL, PAID, STATUS, validate_accounts
+from .data import MONTHS, validate_accounts
 
 DESCRIPTIONS = {
     "months_late_now": "Months behind in the latest month",
@@ -24,6 +26,8 @@ DESCRIPTIONS = {
     "paid_avg": "Average monthly payment (NT$)",
     "paid_smallest": "Smallest monthly payment (NT$)",
     "missed_payments": "Months with a bill due but nothing paid",
+    "paid_recent": "Average payment, last 2 months (NT$)",
+    "months_billed": "Months with a bill, last 6 months",
 }
 
 # What a credit officer would expect: +1 when more means riskier, -1 when more means safer.
@@ -42,14 +46,17 @@ RISK_DIRECTION = {
     "paid_avg": -1,
     "paid_smallest": -1,
     "missed_payments": 1,
+    "paid_recent": -1,
+    "months_billed": -1,  # no recent bills means no recent evidence of paying them
 }
 
-MONEY = {"credit_limit", "paid_avg", "paid_smallest"}
+MONEY = {"credit_limit", "paid_avg", "paid_smallest", "paid_recent"}
 COUNTS = {
-    "months_late_now", "worst_late_6m", "times_late_6m", "worst_late_prior", "missed_payments"
+    "months_late_now", "worst_late_6m", "times_late_6m", "worst_late_prior", "missed_payments",
+    "months_billed",
 }
-
-MOST = {"times_late_6m": 6, "missed_payments": 5}  # these counts cannot go higher
+# These counts cannot go higher.
+MOST = {"times_late_6m": 6, "missed_payments": 5, "months_billed": 6}
 
 
 def format_value(feature: str, value: float) -> str:
@@ -74,14 +81,18 @@ def format_range(feature: str, edges: tuple[float, ...], i: int) -> str:
     return low if i == len(edges) else f"{low}, up to {format_value(feature, edges[i])}"
 
 
-def build_features(accounts: pd.DataFrame) -> pd.DataFrame:
-    """Compute the candidate features for each account. Every row stands on its own."""
+def build_features(accounts: pd.DataFrame, window: Sequence[int] = MONTHS) -> pd.DataFrame:
+    """Compute the candidate features for each account. Every row stands on its own.
+
+    ``window`` lists the months to look at, latest first. Leave it alone to score; the check
+    over time uses shorter, earlier windows.
+    """
     validate_accounts(accounts)
     limit = accounts["limit"].to_numpy(float)
     # -2, -1 and 0 all mean "not behind"; only positive codes count months of delay.
-    late = np.clip(accounts[STATUS].to_numpy(float), 0, None)
-    bill = accounts[BILL].to_numpy(float)
-    paid = accounts[PAID].to_numpy(float)
+    late = np.clip(accounts[[f"status_{m}" for m in window]].to_numpy(float), 0, None)
+    bill = accounts[[f"bill_{m}" for m in window]].to_numpy(float)
+    paid = accounts[[f"paid_{m}" for m in window]].to_numpy(float)
 
     use = bill / limit[:, None]
     # The payment made in month m settles the statement of the month before it (m + 1).
@@ -97,11 +108,13 @@ def build_features(accounts: pd.DataFrame) -> pd.DataFrame:
         "credit_limit": limit,
         "utilisation_now": use[:, 0],
         "utilisation_avg": use.mean(axis=1),
-        "utilisation_change": use[:, 0] - use[:, 5],
+        "utilisation_change": use[:, 0] - use[:, -1],
         "payment_ratio_now": ratio[:, 0],
         "payment_ratio_avg": ratio.mean(axis=1),
         "paid_avg": paid.mean(axis=1),
         "paid_smallest": paid.min(axis=1),
         "missed_payments": (owed & (settled <= 0)).sum(axis=1).astype(float),
+        "paid_recent": paid[:, :2].mean(axis=1),
+        "months_billed": (bill > 0).sum(axis=1).astype(float),
     }
     return pd.DataFrame(out, index=accounts.index)
