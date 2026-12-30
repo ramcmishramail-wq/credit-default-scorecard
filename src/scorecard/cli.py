@@ -1,0 +1,108 @@
+"""Command line: ``scorecard report``, ``scorecard score`` and ``scorecard monitor``."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from .data import DEFAULT_PATH, clean, load_raw, read_accounts, split
+from .features import build_features
+from .metrics import psi
+from .model import Scorecard
+from .policy import Economics
+
+MODEL = Path("models/scorecard.json")
+MIN_MONITOR = 500  # below this, PSI is mostly noise
+
+
+def _report(args) -> None:
+    from .evaluate import run_study
+    from .report import write_report
+
+    parts = split(clean(load_raw(args.data)))
+    study = run_study(parts, Economics(args.lgd, args.margin))
+    args.model.parent.mkdir(parents=True, exist_ok=True)
+    study.scorecard.save(args.model)
+    write_report(study, args.out)
+    s = study.results["scorecard"]["test"]
+    print(f"Test AUC {s['auc']:.3f}, cutoff {study.cutoff}.")
+    print(f"Wrote {args.model} and {args.out / 'results.md'}.")
+
+
+def _score(args) -> None:
+    card = Scorecard.load(args.model)
+    accounts = read_accounts(args.accounts)
+    features = build_features(accounts)
+    cutoff = args.cutoff
+    if cutoff is None:
+        cutoff = int(np.ceil(card.scaling.score_from_pd(Economics().break_even_pd)))
+    score = card.score(features)
+    out = accounts[["id"]].copy() if "id" in accounts else accounts[[]].copy()
+    out["score"] = score
+    out["pd"] = card.scaling.pd_from_score(score).round(4)
+    out["decision"] = np.where(score >= cutoff, "keep", "review")
+    out["reasons"] = [
+        "; ".join(f"{r['description']} = {r['value']:,.4g} ({r['points_vs_average']:+.0f})"
+                  for r in reasons)
+        for reasons in card.reasons(features, args.reasons)
+    ]
+    out.to_csv(args.out or sys.stdout, index=False)
+
+
+def _monitor(args) -> None:
+    """Compare new accounts with the clients the scorecard was built on."""
+    card = Scorecard.load(args.model)
+    reference = build_features(split(clean(load_raw(args.data))).train)
+    new = build_features(read_accounts(args.accounts))
+    if len(new) < MIN_MONITOR:
+        raise ValueError(f"need at least {MIN_MONITOR} accounts to compare, got {len(new)}")
+    print(f"{'':<22}PSI")
+    for name, a, b in [
+        ("score", card.score(reference), card.score(new)),
+        *((f, reference[f], new[f]) for f in card.features),
+    ]:
+        value = psi(a, b)
+        verdict = "stable" if value < 0.1 else "watch" if value < 0.25 else "shifted"
+        print(f"{name:<22}{value:.3f}  {verdict}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="scorecard", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    p = commands.add_parser("report", help="fit the scorecard and write the full report")
+    p.add_argument("--data", type=Path, default=DEFAULT_PATH)
+    p.add_argument("--model", type=Path, default=MODEL)
+    p.add_argument("--out", type=Path, default=Path("docs"))
+    p.add_argument("--lgd", type=float, default=Economics.loss_given_default)
+    p.add_argument("--margin", type=float, default=Economics.margin)
+    p.set_defaults(run=_report)
+
+    p = commands.add_parser("score", help="score a CSV of accounts, with reasons")
+    p.add_argument("accounts", type=Path)
+    p.add_argument("--model", type=Path, default=MODEL)
+    p.add_argument("--cutoff", type=int, help="default: break-even under the stated economics")
+    p.add_argument("--reasons", type=int, default=3)
+    p.add_argument("--out", type=Path, help="default: print to the terminal")
+    p.set_defaults(run=_score)
+
+    p = commands.add_parser("monitor", help="check whether new accounts still look like training")
+    p.add_argument("accounts", type=Path)
+    p.add_argument("--model", type=Path, default=MODEL)
+    p.add_argument("--data", type=Path, default=DEFAULT_PATH)
+    p.set_defaults(run=_monitor)
+
+    args = parser.parse_args(argv)
+    try:
+        args.run(args)
+    except (ValueError, OSError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

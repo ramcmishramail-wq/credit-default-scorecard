@@ -1,0 +1,241 @@
+"""Write docs/results.md, its figures and results.json from a finished study."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from matplotlib.ticker import PercentFormatter
+
+from .evaluate import Study
+
+BLUE, ORANGE = "#257de0", "#f47230"
+INK, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
+STYLE = {
+    "font.size": 10,
+    "text.color": INK,
+    "axes.labelcolor": MUTED,
+    "axes.edgecolor": GRID,
+    "axes.grid": True,
+    "axes.axisbelow": True,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.titlesize": 12,
+    "axes.titlelocation": "left",
+    "axes.titlepad": 12,
+    "grid.color": GRID,
+    "grid.linewidth": 0.8,
+    "xtick.color": MUTED,
+    "ytick.color": MUTED,
+    "lines.linewidth": 2,
+    "lines.solid_capstyle": "round",
+    "legend.frameon": False,
+    "figure.dpi": 150,
+}
+REFERENCE = {"color": MUTED, "linewidth": 1.5, "linestyle": (0, (6, 4))}
+
+
+def _save(fig, path: Path) -> None:
+    fig.tight_layout()
+    fig.savefig(path, metadata={"Software": None})
+    plt.close(fig)
+
+
+def _roc(y: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    _, group = np.unique(-p, return_inverse=True)
+    bad = np.cumsum(np.bincount(group, weights=y)) / y.sum()
+    good = np.cumsum(np.bincount(group, weights=1 - y)) / (1 - y).sum()
+    return np.r_[0, good], np.r_[0, bad]
+
+
+def draw_figures(study: Study, folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    t, r = study.test, study.results
+    y = t["y"].to_numpy()
+    with plt.rc_context(STYLE):
+        fig, ax = plt.subplots(figsize=(5.6, 5))
+        for name, column, color, key in (
+            ("Scorecard", "pd", BLUE, "scorecard"),
+            ("Gradient boosting", "challenger", ORANGE, "challenger"),
+        ):
+            ax.plot(*_roc(y, t[column].to_numpy()), color=color,
+                    label=f"{name}, AUC {r[key]['test']['auc']:.3f}")
+        ax.plot([0, 1], [0, 1], label="Random, AUC 0.500", **REFERENCE)
+        ax.set(title="Ranking on test clients", xlabel="Share of non-defaulters flagged",
+               ylabel="Share of defaulters flagged", xlim=(0, 1), ylim=(0, 1.01))
+        ax.xaxis.set_major_formatter(PercentFormatter(1))
+        ax.yaxis.set_major_formatter(PercentFormatter(1))
+        ax.legend(loc="lower right")
+        _save(fig, folder / "roc.png")
+
+        fig, ax = plt.subplots(figsize=(5.6, 5))
+        c = study.calibration
+        top = float(c[["predicted", "observed"]].to_numpy().max()) * 1.1
+        ax.plot([0, top], [0, top], label="Perfect calibration", **REFERENCE)
+        ax.plot(c["predicted"], c["observed"], "o", color=BLUE, markersize=9,
+                markeredgecolor="white", markeredgewidth=2, label="Tenth of test clients")
+        ax.set(title="Predicted against actual default rate", xlabel="Predicted",
+               ylabel="Actual", xlim=(0, top), ylim=(0, top))
+        ax.xaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+        ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+        ax.legend(loc="upper left")
+        _save(fig, folder / "calibration.png")
+
+        fig, ax = plt.subplots(figsize=(7.6, 4.2))
+        edges = np.arange(t["score"].min() // 20 * 20, t["score"].max() + 21, 20)
+        for label, value, color in (("Did not default", 0, BLUE), ("Defaulted", 1, ORANGE)):
+            s = t.loc[y == value, "score"]
+            h = np.histogram(s, edges)[0] / len(s)
+            ax.stairs(h, edges, color=color, linewidth=2, label=label)
+            ax.stairs(h, edges, color=color, alpha=0.1, fill=True)
+        ax.axvline(study.cutoff, **REFERENCE)
+        ax.annotate(f"Cutoff {study.cutoff}", (study.cutoff, 1), (-6, -4), ha="right", va="top",
+                    xycoords=("data", "axes fraction"), textcoords="offset points", color=MUTED)
+        ax.set(title="Scores of clients who did and did not default", xlabel="Score",
+               ylabel="Share of each group")
+        ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+        ax.legend(loc="upper left")
+        _save(fig, folder / "scores.png")
+
+        fig, ax = plt.subplots(figsize=(7.6, 4.2))
+        k = study.cutoffs
+        ax.plot(k["cutoff"], k["profit_per_client"] * 100, color=BLUE)
+        ax.axhline(0, color=MUTED, linewidth=0.8)
+        ax.axvline(study.cutoff, **REFERENCE)
+        ax.annotate(f"Cutoff {study.cutoff}", (study.cutoff, 0), (-6, 6), ha="right",
+                    xycoords=("data", "axes fraction"), textcoords="offset points", color=MUTED)
+        ax.set(title="Profit by score cutoff, illustrative economics", xlabel="Lowest score kept",
+               ylabel="Profit per 100 of exposure")
+        _save(fig, folder / "profit.png")
+
+
+def _markdown(frame: pd.DataFrame) -> str:
+    rows = [list(frame.columns), ["---"] * frame.shape[1], *frame.astype(str).values.tolist()]
+    return "\n".join("| " + " | ".join(row) + " |" for row in rows)
+
+
+def _pct(v: float) -> str:
+    return f"{v:.1%}"
+
+
+def _interval(pair) -> str:
+    return f"{pair[0]:.3f} to {pair[1]:.3f}"
+
+
+def render(study: Study) -> str:
+    r, p = study.results, study.results["policy"]
+    s, g = r["scorecard"], r["challenger"]
+    names = {
+        "auc": "AUC", "gini": "Gini", "ks": "KS", "brier": "Brier score (lower is better)",
+        "calibration_error": "Calibration error (lower is better)",
+        "capture_top_10pct": "Defaulters found in the riskiest 10%",
+    }
+    compare = pd.DataFrame([
+        {"Measure": label, "Scorecard": f"{s['test'][k]:.3f}",
+         "Gradient boosting": f"{g['test'][k]:.3f}"} for k, label in names.items()
+    ])
+    table = study.scorecard.table()
+    card = pd.DataFrame({
+        "Feature": table["description"], "Range": table["range"],
+        "Training clients": table["clients"].map("{:,}".format),
+        "Default rate": table["default_rate"].map(_pct), "Points": table["points"],
+    })
+    dropped = pd.DataFrame(
+        [{"Feature": f"`{f}`", "Why": why} for f, why in study.scorecard.dropped.items()]
+    )
+    k = study.cutoffs
+    cut = pd.DataFrame({
+        "Cutoff": k["cutoff"], "Kept": k["approval_rate"].map(_pct),
+        "Default rate of kept": [
+            "none kept" if np.isnan(v) else _pct(v) for v in k["default_rate_approved"]
+        ],
+        "Defaulters declined": k["defaulters_declined"].map(_pct),
+        "Profit per 100": (k["profit_per_client"] * 100).map("{:.2f}".format),
+    })
+    f = study.fairness
+    fair = pd.DataFrame({
+        "Attribute": f["attribute"], "Group": f["group"], "Clients": f["clients"],
+        "Actual default": f["default_rate"].map(_pct), "Predicted": f["predicted_pd"].map(_pct),
+        "Kept": f["approval_rate"].map(_pct),
+        "Impact ratio": f["impact_ratio"].map("{:.2f}".format),
+        "Good clients kept": f["good_approval_rate"].map(_pct),
+        "AUC": f["auc"].map("{:.3f}".format),
+    })
+    sample = ", ".join(
+        f"{v['clients']:,} {k} ({_pct(v['default_rate'])} default)" for k, v in r["sample"].items()
+    )
+    e = study.economics
+    return f"""# Results
+
+Written by `scorecard report`; do not edit by hand. Clients: {sample}.
+Every figure below is on the test clients unless it says otherwise.
+
+## Accuracy
+
+{_markdown(compare)}
+
+- Scorecard AUC, 95% interval: {_interval(s['test_auc_interval'])}. Gradient boosting:
+  {_interval(g['test_auc_interval'])}.
+- Gradient boosting gains {g['auc_gain']:.3f} AUC over the scorecard
+  (95% interval {_interval(g['auc_gain_interval'])}).
+- Ranking by the latest payment delay alone gives an AUC of {r['latest_delay_only_auc']:.3f}.
+- Validation AUC of the scorecard was {s['valid']['auc']:.3f}.
+
+![ROC curves](figures/roc.png)
+![Calibration](figures/calibration.png)
+![Score distribution](figures/scores.png)
+
+## The scorecard
+
+Start from {study.scorecard.base_points} points and add the points of each matching row.
+A score of 600 means 20 good clients for each defaulter, and 40 more points doubles that.
+
+{_markdown(card)}
+
+Candidate features that were left out:
+
+{_markdown(dropped)}
+
+## Cutoff
+
+Assumed, not taken from the data: a default loses {e.loss_given_default:.0%} of exposure and a good
+client earns {e.margin:.0%}. That breaks even at a {_pct(p['break_even_pd'])} probability of
+default, which is a score of {p['cutoff']}. Searching the validation clients for the most
+profitable cutoff gives {p['best_cutoff_on_valid']}.
+
+At {p['cutoff']} the policy keeps {_pct(p['approval_rate'])} of clients, of whom
+{_pct(p['default_rate_approved'])} default, and declines {_pct(p['defaulters_declined'])} of
+defaulters. Profit per 100 of exposure is {p['profit_per_client'] * 100:.2f}, against
+{p['profit_approve_all'] * 100:.2f} when everyone is kept.
+
+{_markdown(cut)}
+
+![Profit by cutoff](figures/profit.png)
+
+## Fairness audit
+
+Sex, age, education and marital status are never inputs. The impact ratio divides a group's
+share kept by that of the best-treated group; a common rule of thumb looks closer below 0.80.
+Groups under 100 test clients are left out.
+
+{_markdown(fair)}
+
+Giving the four attributes to the gradient boosting model changes its AUC by
+{r['demographics']['auc_gain']:+.3f} (95% interval
+{_interval(r['demographics']['auc_gain_interval'])}).
+"""
+
+
+def write_report(study: Study, folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    draw_figures(study, folder / "figures")
+    (folder / "results.md").write_text(render(study), encoding="utf-8")
+    (folder / "results.json").write_text(
+        json.dumps(study.results, indent=2) + "\n", encoding="utf-8"
+    )
