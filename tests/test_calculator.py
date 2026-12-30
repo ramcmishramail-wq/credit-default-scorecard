@@ -30,11 +30,14 @@ def run_core(page: str, expression: str):
 
 
 def test_committed_page_is_current(page):
-    assert (ROOT / "docs/calculator.html").read_text(encoding="utf-8") == page
+    assert (ROOT / "docs/index.html").read_text(encoding="utf-8") == page
 
 
 def test_page_loads_nothing_from_elsewhere(page):
-    assert not re.search(r"https?://|src=|@import", page)
+    assert not re.search(r"src=|@import|url\(|fetch\(|<link (?!rel=\"icon\" href=\"data:)", page)
+    # The only address to follow is the link to this project.
+    links = set(re.findall(r"https?://[^\"' ]+", page)) - {"http://www.w3.org/2000/svg"}
+    assert links == {"https://github.com/ramcmishramail-wq/credit-default-scorecard"}
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")

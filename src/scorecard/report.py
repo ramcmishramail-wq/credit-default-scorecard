@@ -411,9 +411,8 @@ Giving the four attributes to the gradient boosting model changes its AUC by
 def write_report(study: Study, folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     draw_figures(study, folder / "figures")
-    (folder / "calculator.html").write_text(
-        render_calculator(study.scorecard), encoding="utf-8"
-    )
+    # The folder doubles as a website, and the calculator is its front page.
+    (folder / "index.html").write_text(render_calculator(study.scorecard), encoding="utf-8")
     (folder / "results.md").write_text(render(study), encoding="utf-8")
     (folder / "results.json").write_text(
         json.dumps(study.results, indent=2) + "\n", encoding="utf-8"

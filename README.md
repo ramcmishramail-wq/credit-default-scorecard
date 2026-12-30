@@ -6,6 +6,9 @@ Predicts which credit card clients will default next month, and says why in plai
 built on 30,000 real clients and uses eight features, whose points add up to a score you can check
 by hand.
 
+**[Try it in your browser](https://ramcmishramail-wq.github.io/credit-default-scorecard/)**: describe
+a client and see the score, the risk and the reasons.
+
 | On 5,993 clients held back for testing | Scorecard | Gradient boosting |
 | --- | --- | --- |
 | AUC (0.5 = guessing, 1 = perfect) | 0.768 | 0.777 |
@@ -38,8 +41,9 @@ id 1, score 294, pd 0.7088, review
 
 The numbers in brackets are points lost against the average client.
 
-To try it without installing anything, download [docs/calculator.html](docs/calculator.html) and open
-it in a browser. It is one file, works offline and scores exactly like the Python code.
+The [web calculator](https://ramcmishramail-wq.github.io/credit-default-scorecard/) needs no
+installation and scores exactly like the Python code. It is one file, [docs/index.html](docs/index.html),
+which also works offline.
 
 ![The calculator: answers about a client on the left, the score and its reasons on the right](docs/calculator.png)
 

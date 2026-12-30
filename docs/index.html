@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Credit scorecard calculator</title>
+<meta name="description" content="Describe a credit card client's last six months and see a credit score, the chance of default next month and the reasons behind it.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23257de0'/%3E%3Cpath d='M4 12V8m4 4V4m4 8V6' stroke='%23fff' stroke-width='2'/%3E%3C/svg%3E">
 <style>
 :root { color-scheme: light dark; --bg: light-dark(#ffffff, #191919);
   --ink: light-dark(#191919, #efefef); --muted: light-dark(#666666, #9c9c9c);
@@ -16,7 +18,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 syste
 main { max-width: 60rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
 h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
 h2 { font-size: 1.05rem; margin: 0 0 .75rem; }
-p { margin: 0 0 1rem; } .muted { color: var(--muted); }
+p { margin: 0 0 1rem; } .muted { color: var(--muted); } a { color: inherit; }
 /* On a phone the score stays in sight above the form; on a wide screen it sits beside it. */
 .columns { display: grid; gap: 1.5rem 2.5rem; margin-top: 1rem; }
 .summary { position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: auto 1fr;
@@ -53,7 +55,9 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1.5rem 0; }
 <main>
 <h1>Credit scorecard calculator</h1>
 <p class="muted">Describe a credit card client's last six months and see the score, the chance of
-default next month, and where the points come from. A learning project: not for real decisions.</p>
+default next month, and where the points come from. A learning project, not for real decisions:
+<a href="https://github.com/ramcmishramail-wq/credit-default-scorecard">how it works and where it
+fails</a>.</p>
 <div class="columns">
 <section class="summary" aria-label="The score" aria-live="polite">
 <div class="score" id="score"></div><p id="verdict"></p><p id="conflict"></p></section>
